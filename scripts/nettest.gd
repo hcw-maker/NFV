@@ -34,7 +34,9 @@ func _ready() -> void:
 func _run() -> void:
 	var net: Node = main.net
 	var host := role == "host"
+	# own ports, so a game that is already open cannot interfere
 	net.port = 24917
+	net.find_port = 24918
 	net.my_name = role.to_upper()
 	net.duel_over.connect(func(won: bool, a: int, b: int) -> void: result = {"won": won, "a": a, "b": b})
 	await rest(0.5)

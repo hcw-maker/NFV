@@ -92,6 +92,8 @@ func _refresh() -> void:
 	var s: String = net.status if net.status != "" else "Both players need to be on the same wifi"
 	if net.hosting and not net.connected:
 		s += "\nYour address: " + ", ".join(local_ips())
+		if net.firewall.status != "":
+			s += "\n" + net.firewall.status
 	_status.text = s
 	var key := str(net.found.keys())
 	if key != _shown:

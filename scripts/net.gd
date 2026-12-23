@@ -9,6 +9,7 @@ signal duel_over(won: bool, mine: int, theirs: int)
 const Car = preload("res://scripts/car.gd")
 const Npc = preload("res://scripts/npc.gd")
 const Up = preload("res://scripts/upgrades.gd")
+const Firewall = preload("res://scripts/firewall.gd")
 const Menu = preload("res://scripts/net_menu.gd")
 const VERSION := 1
 const PORT := 24817
@@ -20,6 +21,7 @@ enum { NONE, STUNT, DOGFIGHT }
 
 var main: Node3D
 var port := PORT
+var find_port := FIND_PORT
 var my_name := "PLAYER"
 var rival_name := "RIVAL"
 var status := ""
@@ -50,6 +52,7 @@ var _beacon: PacketPeerUDP
 var _beacon_t := 0.0
 var _ear: PacketPeerUDP
 var _board: Label
+var firewall: Node
 
 func _ready() -> void:
 	my_name = "PLAYER %d" % (randi() % 900 + 100)
@@ -58,6 +61,8 @@ func _ready() -> void:
 	multiplayer.peer_disconnected.connect(func(_id: int) -> void: _drop.call_deferred("%s left the game" % rival_name))
 	multiplayer.connection_failed.connect(func() -> void: _drop.call_deferred("Could not connect. Same wifi? Firewall?"))
 	multiplayer.server_disconnected.connect(func() -> void: _drop.call_deferred("The host closed the game"))
+	firewall = Firewall.new()
+	add_child(firewall)
 	var layer := CanvasLayer.new()
 	layer.layer = 8
 	add_child(layer)
@@ -93,6 +98,8 @@ func host() -> bool:
 	status = "Waiting for player 2..."
 	_beacon = PacketPeerUDP.new()
 	_beacon.set_broadcast_enabled(true)
+	if not "--nettest" in OS.get_cmdline_user_args():
+		firewall.open(port)
 	return true
 
 func join(address: String) -> bool:
@@ -173,7 +180,7 @@ func listen(on: bool) -> void:
 		return
 	if _ear == null:
 		_ear = PacketPeerUDP.new()
-		if _ear.bind(FIND_PORT) != OK:
+		if _ear.bind(find_port) != OK:
 			_ear = null
 
 func _discovery(dt: float) -> void:
@@ -183,7 +190,7 @@ func _discovery(dt: float) -> void:
 			_beacon_t = 1.0
 			var msg := JSON.stringify({"nfv": VERSION, "name": my_name}).to_utf8_buffer()
 			for to: String in ["255.255.255.255", "127.0.0.1"]:
-				_beacon.set_dest_address(to, FIND_PORT)
+				_beacon.set_dest_address(to, find_port)
 				_beacon.put_packet(msg)
 	if _ear:
 		while _ear.get_available_packet_count() > 0:

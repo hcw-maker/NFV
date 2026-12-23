@@ -18,7 +18,7 @@ Windows / macOS: install [Godot 4.7.2](https://godotengine.org/download/archive/
 2. One picks **HOST A GAME**. The other clicks the game when it appears, or types the host's address.
 3. Press **N** again to start a **Stunt Duel** (best score in 3 minutes) or a **1917 Dogfight** (first to 5).
 
-If it will not connect, allow UDP ports 24817 and 24818 through the host's firewall. Guest wifi networks often block players from seeing each other. Pedestrians are not shared: each player has their own.
+On Linux with ufw, hosting asks for your password once, opens UDP port 24817 to your own network only, and closes it again when the game ends. With any other firewall, allow UDP 24817 on the host yourself (and 24818 on the joining computer if the game does not show up in the list). Guest wifi networks often block players from seeing each other. Pedestrians are not shared: each player has their own.
 
 ## Controls
 
