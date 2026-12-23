@@ -13,6 +13,8 @@ const Biplane = preload("res://scripts/biplane.gd")
 const Front = preload("res://scripts/front.gd")
 const Net = preload("res://scripts/net.gd")
 const HelpDiagram = preload("res://scripts/help_diagram.gd")
+const Nuke = preload("res://scripts/nuke.gd")
+const NUKE_WAIT := 20.0
 const PLANE_AT := Vector3(112, 1.55, 170)
 var garage: Node3D
 var game: Node3D
@@ -21,6 +23,7 @@ var old_plane: Node3D
 var front: Node3D
 var net: Node
 var _card_up := false
+var nuke_wait := 0.0
 var help: CanvasLayer
 var borrowed := false      # driving the stolen car
 var _own_levels := {}      # the real upgrades, kept safe while free play maxes the car
@@ -35,6 +38,7 @@ var cam: Camera3D
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	Nuke.warm()
 	_inputs()
 	game = Node3D.new()
 	game.process_mode = Node.PROCESS_MODE_PAUSABLE
@@ -117,8 +121,9 @@ func load_game() -> void:
 		car.levels[k] = clampi(int(saved.get(k, 0)), 0, Up.MAX_LEVEL)
 	car.apply_levels()
 
-func _process(_dt: float) -> void:
+func _process(dt: float) -> void:
 	hud.on_foot = walker != null
+	nuke_wait -= dt
 	if help:
 		if Input.is_action_just_pressed("toggle_help") or Input.is_action_just_pressed("pause"):
 			toggle_help()
@@ -126,27 +131,32 @@ func _process(_dt: float) -> void:
 	if Input.is_action_just_pressed("toggle_help") and not get_tree().paused and not net.menu and not garage.is_open:
 		toggle_help()
 		return
+	# before anything else, so the menu opens wherever you are
+	if net.menu:
+		if Input.is_action_just_pressed("pause") or (Input.is_action_just_pressed("multiplayer") and not net.menu.typing()):
+			net.toggle_menu()
+		return
+	if Input.is_action_just_pressed("multiplayer"):
+		if garage.is_open:
+			garage.close()
+		if _card_up:
+			_pause(false)
+		get_tree().paused = false
+		net.toggle_menu()
+		return
 	if front:
 		if Input.is_action_just_pressed("pause"):
 			if front.dead and front.can_leave():
-				leave_front(front.coins)
+				_leave(front.coins)
 			else:
 				_pause(not _card_up)
 		elif _card_up and Input.is_action_just_pressed("ui_accept"):
 			_pause(false)
-			if front.versus:
-				net.forfeit()
-			else:
-				leave_front(front.coins)
-		return
-	if net.menu:
-		if Input.is_action_just_pressed("pause"):
-			net.toggle_menu()
-		return
-	if Input.is_action_just_pressed("multiplayer") and not garage.is_open and not walker and net.duel == net.NONE and not get_tree().paused:
-		net.toggle_menu()
+			_leave(front.coins)
 		return
 	_on_foot()
+	if Input.is_action_just_pressed("nuke") and not garage.is_open and not get_tree().paused:
+		launch_nuke()
 	if Input.is_action_just_pressed("free_play") and net.duel == net.NONE and not garage.is_open and not get_tree().paused:
 		net.free_play(not car.free_play)
 	if car.free_play and car.driven and not garage.is_open and not get_tree().paused:
@@ -159,6 +169,76 @@ func _process(_dt: float) -> void:
 		garage.close()
 	elif Input.is_action_just_pressed("pause") and not net.connected:
 		get_tree().paused = not get_tree().paused
+
+## A message on whichever screen is showing.
+func say(text: String, c: Color) -> void:
+	if front:
+		front.hud.note(text, 3.0)
+	else:
+		hud._flash(text, c)
+
+## Out of 1917. A shared flight ends for both players.
+func _leave(earned: int) -> void:
+	if front.versus or front.coop:
+		net.forfeit()
+	else:
+		leave_front(earned)
+
+# --- the nuke ----------------------------------------------------------------
+
+func launch_nuke() -> void:
+	if net.countdown > 0.0:
+		return
+	if nuke_wait > 0.0:
+		hud._flash("NEXT NUKE IN %d" % int(ceil(nuke_wait)), Color("ff7ac4"))
+		return
+	nuke_wait = NUKE_WAIT
+	var who: Node3D = walker if walker else car
+	var f := -who.global_basis.z
+	f.y = 0.0
+	f = f.normalized() if f.length() > 0.1 else Vector3.FORWARD
+	# far enough ahead that you are not under it when it lands
+	var at := who.global_position + f * (95.0 + car.linear_velocity.length() * 2.6 * (0.0 if walker else 1.0))
+	at = Vector3(clampf(at.x, -260.0, 125.0), 150.0, clampf(at.z, -380.0, 380.0))
+	drop_nuke(at, true)
+	net.send_nuke(at, Vector3.ZERO)
+	hud._flash("NUKE INCOMING", Color("ff4055"))
+
+func drop_nuke(at: Vector3, mine: bool) -> void:
+	var n := Nuke.new()
+	n.mine = mine
+	n.position = at
+	n.velocity = Vector3.DOWN * 40.0
+	n.size = 0.8
+	n.reach = 230.0
+	var space := game.get_world_3d().direct_space_state
+	var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(at, Vector3(at.x, -1.0, at.z), 1))
+	var roof: float = hit.position.y if hit else 0.0
+	n.floor_at = func(_x: float, _z: float) -> float: return roof
+	var tally := [0]
+	n.burst.connect(func() -> void: cam.kick(1.0))
+	n.wave.connect(func(r0: float, r1: float) -> void: _nuke_wave(n, r0, r1, tally))
+	game.add_child(n)
+
+func _nuke_wave(n: Node3D, r0: float, r1: float, tally: Array) -> void:
+	var at := Vector3(n.global_position.x, 0.0, n.global_position.z)
+	tally[0] += crowd.blast(at, r0, minf(r1, 190.0))
+	var caught := func(p: Vector3) -> bool:
+		var d := p.distance_to(at)
+		return d >= r0 and d < r1
+	if walker:
+		if not walker.down and caught.call(walker.global_position):
+			var away: Vector3 = walker.global_position - at
+			walker.knock(away.normalized() * lerpf(34.0, 9.0, away.length() / n.reach))
+	elif not car.docked and caught.call(car.global_position):
+		var away: Vector3 = car.global_position - at
+		away.y = 0.0
+		var power: float = 1.0 - away.length() / n.reach
+		var dir := away.normalized() if away.length() > 0.5 else -car.global_basis.z
+		car.shove(dir * (8.0 + 42.0 * power) + Vector3.UP * (4.0 + 15.0 * power), Vector3.UP.cross(dir) * (1.0 + 4.0 * power))
+		cam.kick(power)
+	if r1 >= n.reach and n.mine and tally[0] > 0:
+		score.add("NUKED %d" % tally[0], 120 * tally[0], true)
 
 func _exit_tree() -> void:
 	# Miami is outside the tree while the player is in 1917
@@ -245,7 +325,7 @@ func set_free_play(on: bool) -> void:
 	car.free_play = on
 	car.apply_levels()
 	net.share_levels()
-	hud._flash("FREE PLAY " + ("ON" if on else "OFF"), Color("3dffa8"))
+	say("FREE PLAY " + ("ON" if on else "OFF"), Color("3dffa8"))
 
 func _set_borrowed(on: bool) -> void:
 	borrowed = on
@@ -312,6 +392,7 @@ func get_out() -> void:
 	if score.combo > 0:
 		score.bank()
 	walker = Walker.new()
+	walker.net = net
 	walker.cam = cam
 	# step out on whichever side is clear
 	var spot := car.global_transform * Vector3(-2.0, 0.3, 0)
@@ -331,7 +412,7 @@ func get_in() -> void:
 	cam.snap()
 	cam.set_process(true)
 
-func enter_front(versus := false) -> void:
+func enter_front(versus := false, coop := false) -> void:
 	if walker:
 		walker.stand()
 	net.clear_ragdoll()
@@ -344,9 +425,10 @@ func enter_front(versus := false) -> void:
 	_card_up = false
 	front = Front.new()
 	front.versus = versus
+	front.coop = coop
 	front.net = net
 	front.process_mode = Node.PROCESS_MODE_PAUSABLE
-	front.leave.connect(leave_front)
+	front.leave.connect(_leave)
 	add_child(front)
 
 func leave_front(earned: int) -> void:
@@ -366,7 +448,7 @@ func _inputs() -> void:
 	var keys := {
 		"accelerate": [KEY_W, KEY_UP], "brake": [KEY_S, KEY_DOWN], "steer_left": [KEY_A, KEY_LEFT], "steer_right": [KEY_D, KEY_RIGHT],
 		"handbrake": [KEY_SPACE], "boost": [KEY_SHIFT], "roll_left": [KEY_Q], "roll_right": [KEY_E],
-		"reset_car": [KEY_R], "honk": [KEY_H], "hop": [KEY_F], "interact": [KEY_E], "throttle_down": [KEY_CTRL], "cockpit": [KEY_V], "aimbot": [KEY_T], "autopilot": [KEY_G], "money": [KEY_M], "multiplayer": [KEY_N], "free_play": [KEY_P], "pause": [KEY_ESCAPE], "toggle_help": [KEY_F1]}
+		"reset_car": [KEY_R], "honk": [KEY_H], "hop": [KEY_F], "interact": [KEY_E], "throttle_down": [KEY_CTRL], "cockpit": [KEY_V], "aimbot": [KEY_T], "autopilot": [KEY_G], "money": [KEY_M], "multiplayer": [KEY_N], "nuke": [KEY_B], "free_play": [KEY_P], "pause": [KEY_ESCAPE], "toggle_help": [KEY_F1]}
 	var pads := {"handbrake": JOY_BUTTON_X, "boost": JOY_BUTTON_A, "roll_left": JOY_BUTTON_LEFT_SHOULDER, "roll_right": JOY_BUTTON_RIGHT_SHOULDER, "reset_car": JOY_BUTTON_Y, "honk": JOY_BUTTON_B, "hop": JOY_BUTTON_DPAD_UP, "interact": JOY_BUTTON_DPAD_DOWN, "throttle_down": JOY_BUTTON_DPAD_LEFT, "cockpit": JOY_BUTTON_RIGHT_STICK, "pause": JOY_BUTTON_START}
 	var axes := {"accelerate": [JOY_AXIS_TRIGGER_RIGHT, 1.0], "brake": [JOY_AXIS_TRIGGER_LEFT, 1.0], "steer_left": [JOY_AXIS_LEFT_X, -1.0], "steer_right": [JOY_AXIS_LEFT_X, 1.0]}
 	for nav: Array in [["ui_up", KEY_W], ["ui_down", KEY_S]]:

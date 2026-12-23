@@ -1,15 +1,23 @@
 extends CharacterBody3D
 ## The driver on foot. W/S walk, A/D turn, Shift run, Space jump.
+## Dresses, walks and panics like any pedestrian, so the other player has to guess.
 
 const Npc = preload("res://scripts/npc.gd")
 const Ragdoll = preload("res://scripts/ragdoll.gd")
-const LOOK := {"skin": Color("c98d62"), "shirt": Color("ff2fa0"), "pants": Color("1d1836"), "hair": Color("2a1a14")}
+const STROLL := 1.7      # the pace the crowd walks at
+const RUN := 6.5
+var outfit_id := randi() % 10000
+var look := {}
+var panic := 0.0
+var net: Node
+var _flee := Vector3.ZERO
 var down := false        # flattened by a car
 var body: Node3D
 var _down_t := 0.0
 var cam: Camera3D
 var parts := {}
 var bot := {}
+var frozen := false      # a menu is open
 var _phase := 0.0
 
 func _ready() -> void:
@@ -22,16 +30,18 @@ func _ready() -> void:
 	cs.shape = c
 	cs.position.y = 0.92
 	add_child(cs)
-	parts = Npc.build_parts(self, LOOK)
+	look = Npc.outfit(outfit_id)
+	parts = Npc.build_parts(self, look)
 
 func knock(car_vel: Vector3) -> void:
 	if down:
 		return
 	down = true
+	panic = 0.0
 	_down_t = 0.0
 	body = Ragdoll.new()
 	get_parent().add_child(body)
-	body.setup(global_transform.orthonormalized(), parts, LOOK, car_vel)
+	body.setup(global_transform.orthonormalized(), parts, look, car_vel)
 	collision_layer = 0
 	_show(false)
 
@@ -64,31 +74,56 @@ func _lie(dt: float) -> void:
 	if _down_t > 7.0 or (_down_t > 2.2 and torso.linear_velocity.length() < 0.8):
 		stand()
 
+## Same nerves as the crowd: see npc.gd.
+func alarm(threat: Vector3, threat_vel: Vector3, honk: bool) -> void:
+	var away := global_position - threat
+	away.y = 0.0
+	if not Npc.scared(away, threat_vel, honk):
+		return
+	if panic <= 0.0:
+		_flee = Vector3(clampf(away.x, -1.0, 1.0) * 0.35, 0, signf(away.z) if away.z != 0.0 else 1.0).normalized()
+		_phase += randf()
+	panic = randf_range(2.0, 3.5)
+
 func _physics_process(dt: float) -> void:
+	panic = maxf(0.0, panic - dt)
+	if net and net.connected and net.rival_mode() == net.IN_CAR:
+		alarm(net.rival_car.global_position, net.rival_velocity(), net.rival_flags() & 4 != 0)
 	if down:
 		_lie(dt)
 		return
 	var turn := Input.get_axis("steer_right", "steer_left")
 	var go := Input.get_axis("brake", "accelerate")
+	if frozen:
+		turn = 0.0
+		go = 0.0
 	if not bot.is_empty():
 		turn = bot.get("turn", 0.0)
 		go = bot.get("go", 0.0)
 	rotation.y += turn * dt * 2.8
-	var speed := 7.5 if Input.is_action_pressed("boost") else 3.6
-	var want := -global_basis.z * go * speed
+	var running := go > 0.0 and Input.is_action_pressed("boost") and not frozen
+	var want := -global_basis.z * go * (RUN if running else STROLL)
+	if panic > 0.0:
+		if absf(go) + absf(turn) < 0.1:
+			# hands off the keys: bolt like everyone else would
+			rotation.y = lerp_angle(rotation.y, atan2(-_flee.x, -_flee.z), dt * 9.0)
+			want = _flee * 5.0
+		else:
+			want = -global_basis.z * go * maxf(5.0, RUN if running else 0.0)
 	velocity.x = lerpf(velocity.x, want.x, dt * 10.0)
 	velocity.z = lerpf(velocity.z, want.z, dt * 10.0)
 	velocity.y -= 16.5 * dt
-	if is_on_floor() and Input.is_action_just_pressed("handbrake"):
+	if is_on_floor() and not frozen and Input.is_action_just_pressed("handbrake"):
 		velocity.y = 6.0
 	move_and_slide()
 	var pace := Vector2(velocity.x, velocity.z).length()
-	_phase += dt * pace * 2.6
-	var s := sin(_phase) * clampf(pace / 5.0, 0.0, 1.0)
-	parts.leg_l.rotation.x = s
-	parts.leg_r.rotation.x = -s
-	parts.arm_l.rotation.x = -s
-	parts.arm_r.rotation.x = s
+	# nobody in this town runs without waving their arms
+	var wild_now := wild()
+	_phase += dt * (15.0 if wild_now else 7.0) * clampf(pace / STROLL, 0.0, 1.0)
+	Npc.pose(parts, _phase, (1.0 if wild_now else 0.55) * clampf(pace / STROLL, 0.0, 1.0), wild_now)
+
+func wild() -> bool:
+	return panic > 0.0 or Vector2(velocity.x, velocity.z).length() > 4.0
 
 func _process(dt: float) -> void:
 	var xf := get_global_transform_interpolated()

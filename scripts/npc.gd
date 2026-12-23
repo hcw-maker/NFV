@@ -15,10 +15,31 @@ var parts := {}
 var look := {}
 
 func _init() -> void:
-	look = {
-		"skin": SKINS.pick_random(), "shirt": CLOTHES.pick_random(),
-		"pants": CLOTHES.pick_random().darkened(0.45), "hair": [Color("2a1a14"), Color("6b3e1f"), Color("e8c56a"), Color("ff4fa3")].pick_random(),
-	}
+	look = outfit(randi())
+
+## The same seed always gives the same person, so an outfit can be sent as one number.
+static func outfit(from: int) -> Dictionary:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = from
+	var hairs: Array[Color] = [Color("2a1a14"), Color("6b3e1f"), Color("e8c56a"), Color("ff4fa3")]
+	return {
+		"skin": SKINS[rng.randi() % SKINS.size()], "shirt": CLOTHES[rng.randi() % CLOTHES.size()],
+		"pants": CLOTHES[rng.randi() % CLOTHES.size()].darkened(0.45), "hair": hairs[rng.randi() % hairs.size()]}
+
+## Is a car close and coming this way, or honking?
+static func scared(away: Vector3, threat_vel: Vector3, honk: bool) -> bool:
+	var dist := away.length()
+	return (honk and dist < 30.0) or (dist < 16.0 and threat_vel.length() > 7.0 and threat_vel.dot(away) > 0.0)
+
+## One walk and one panic for everybody: pedestrians, the player and the other player.
+static func pose(p: Dictionary, at: float, amount: float, panicking: bool) -> void:
+	var s := sin(at) * amount
+	p.leg_l.rotation.x = s
+	p.leg_r.rotation.x = -s
+	# running for your life involves waving your arms overhead
+	p.arm_l.rotation.x = (PI * 0.9 + s * 0.6) if panicking else -s
+	p.arm_r.rotation.x = (PI * 0.9 - s * 0.6) if panicking else s
+	p.torso.rotation.x = -0.18 if panicking else 0.0
 
 func _ready() -> void:
 	parts = build_parts(self, look)
@@ -61,8 +82,7 @@ static func dress(n: Node3D, k: String, l: Dictionary) -> void:
 func tick(dt: float, threat: Vector3, threat_vel: Vector3, honk: bool) -> void:
 	var away := global_position - threat
 	away.y = 0.0
-	var dist := away.length()
-	if (honk and dist < 30.0) or (dist < 16.0 and threat_vel.length() > 7.0 and threat_vel.dot(away) > 0.0):
+	if scared(away, threat_vel, honk):
 		if panic <= 0.0:
 			dir = Vector3(0, 0, signf(away.z) if away.z != 0.0 else 1.0)
 			phase += randf()
@@ -78,14 +98,7 @@ func tick(dt: float, threat: Vector3, threat_vel: Vector3, honk: bool) -> void:
 	global_position += goal * v * dt
 	rotation.y = lerp_angle(rotation.y, atan2(-goal.x, -goal.z), dt * 9.0)
 	phase += dt * (15.0 if panic > 0.0 else 7.0)
-	var a := 1.0 if panic > 0.0 else 0.55
-	var s := sin(phase) * a
-	parts.leg_l.rotation.x = s
-	parts.leg_r.rotation.x = -s
-	# running for your life involves waving your arms overhead
-	parts.arm_l.rotation.x = (PI * 0.9 + s * 0.6) if panic > 0.0 else -s
-	parts.arm_r.rotation.x = (PI * 0.9 - s * 0.6) if panic > 0.0 else s
-	parts.torso.rotation.x = -0.18 if panic > 0.0 else 0.0
+	pose(parts, phase, 1.0 if panic > 0.0 else 0.55, panic > 0.0)
 
 func ragdoll(car_vel: Vector3) -> Node3D:
 	var r := Ragdoll.new()

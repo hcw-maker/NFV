@@ -33,7 +33,7 @@ func _ready() -> void:
 	_feed.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
 	_feed.position = Vector2(40, 330)
 	_help = _label(20, Color(1, 1, 1, 0.85), Control.PRESET_BOTTOM_LEFT, Vector2(40, -100))
-	_help.text = "F1  controls\nE  get out     P  free play     N  2 players"
+	_help.text = "F1  controls\nE  get out     B  NUKE     P  free play     N  2 players"
 	_free = _label(22, Color("3dffa8"), Control.PRESET_TOP_LEFT, Vector2(40, 122))
 	_free.text = "FREE PLAY\n1 Ocean Strip   2 Loop   3 Mega Ramp\n4 Rooftop Jump   5 Beach Plane   6 Downtown"
 	prompt = _label(30, Color("ffffff"), Control.PRESET_CENTER_BOTTOM, Vector2(-400, -250), 800)

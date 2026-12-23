@@ -11,16 +11,16 @@ const Npc = preload("res://scripts/npc.gd")
 const Up = preload("res://scripts/upgrades.gd")
 const Ragdoll = preload("res://scripts/ragdoll.gd")
 const Biplane = preload("res://scripts/biplane.gd")
-const RIVAL_LOOK := {"skin": Color("8a5a3b"), "shirt": Color("25e2ff"), "pants": Color("f7f3ea"), "hair": Color("e8c56a")}
 const Firewall = preload("res://scripts/firewall.gd")
 const Menu = preload("res://scripts/net_menu.gd")
-const VERSION := 2
+const VERSION := 3
 const PORT := 24817
 const FIND_PORT := 24818
 const RATE := 1.0 / 30.0
 const STATE_SIZE := 18
 enum { IN_CAR, ON_FOOT, IN_PLANE }
-enum { NONE, STUNT, DOGFIGHT, FREE_ON, FREE_OFF }
+enum { NONE, STUNT, DOGFIGHT, FREE_ON, FREE_OFF, COOP }
+enum { SCOUT, ACE, BALLOON }
 
 var main: Node3D
 var port := PORT
@@ -49,10 +49,16 @@ var rival_car: RigidBody3D
 var rival_body: Node3D
 var rival_doll: Node3D
 var _parts := {}
+var _look := {}
+var _outfit := -1
+var _stride := 0.0
+var _honk_t := 0.0
+var _ear_t := 0.0
 var _tag: Label3D
 var _send_t := 0.0
 var _bump_t := 0.0
 var _steal_t := 0.0
+var _nuked_at := -10000
 var _greet_t := 0.0       # waiting for the other side to introduce itself
 var _beacon: PacketPeerUDP
 var _beacon_t := 0.0
@@ -101,6 +107,7 @@ func host() -> bool:
 		return false
 	multiplayer.multiplayer_peer = p
 	hosting = true
+	listen(false)
 	status = "Waiting for player 2..."
 	_beacon = PacketPeerUDP.new()
 	_beacon.set_broadcast_enabled(true)
@@ -141,8 +148,8 @@ func _drop(why: String) -> void:
 	_clear_rival()
 	if was:
 		main.return_own_car()
-		if why != "" and main.front == null:
-			main.hud._flash(why.to_upper(), Color("ff7ac4"))
+		if why != "":
+			main.say(why.to_upper(), Color("ff7ac4"))
 		left.emit()
 
 func _on_peer(_id: int) -> void:
@@ -178,7 +185,8 @@ func _hello(version: int, who: String, levels: PackedInt32Array) -> void:
 		connected = true
 		_make_rival()
 		status = "Playing with %s" % rival_name
-		main.hud._flash("%s JOINED" % rival_name, Color("3dffa8"))
+		get_tree().paused = false   # the world cannot stop once someone is in it
+		main.say("%s JOINED" % rival_name, Color("3dffa8"))
 		joined.emit()
 	_tag.text = rival_name
 	if levels.size() == Up.ORDER.size():
@@ -197,6 +205,10 @@ func listen(on: bool) -> void:
 			_ear = null
 
 func _discovery(dt: float) -> void:
+	_ear_t -= dt
+	if menu and _ear == null and not hosting and not connected and _ear_t <= 0.0:
+		_ear_t = 1.0
+		listen(true)
 	if _beacon:
 		_beacon_t -= dt
 		if _beacon_t <= 0.0:
@@ -232,9 +244,14 @@ func _physics_process(dt: float) -> void:
 	state_age += dt
 	_steal_t -= dt
 	_send_t -= dt
+	_honk_t -= dt
+	if Input.is_action_just_pressed("honk") and not menu:
+		_honk_t = 0.2
 	if _send_t <= 0.0:
 		_send_t += RATE
 		_state.rpc(_pack())
+		if duel == COOP and hosting and main.front:
+			_foes.rpc(main.front.pack_foes())
 	_show_rival(dt)
 
 func _pack() -> PackedFloat32Array:
@@ -248,16 +265,17 @@ func _pack() -> PackedFloat32Array:
 		n = main.front.player
 		v = n.velocity
 		extra = n.throttle
-		flags = (1 if n.firing and not n.landed and n.jam_left == 0 and n.ammo > 0 else 0) | (2 if n.falling else 0) | (4 if main.front.dead else 0) | (8 if n.hp < 50.0 else 0) | (16 if main.front.versus else 0)
+		flags = (1 if n.firing and not n.landed and n.jam_left == 0 and n.ammo > 0 else 0) | (2 if n.falling else 0) | (4 if main.front.dead else 0) | (8 if n.hp < 50.0 else 0) | (16 if main.front.versus or main.front.coop else 0) | (64 if n.landed else 0) | (128 if main.front.airborne and not main.front.going_home else 0)
 	elif main.walker:
 		mode = ON_FOOT
 		n = main.walker
 		v = n.torso_velocity()
-		flags = 1 if n.down else 0
+		extra = n.outfit_id
+		flags = (1 if n.down else 0) | (2 if n.wild() else 0)
 	else:
 		v = n.linear_velocity
 		extra = n.steer
-		flags = (1 if n.boosting else 0) | (2 if n.slip > 0.25 else 0)
+		flags = (1 if n.boosting else 0) | (2 if n.slip > 0.25 else 0) | (4 if _honk_t > 0.0 else 0)
 	if main.front and main.front.aimbot:
 		flags |= 32
 	var c: Transform3D = main.car.transform    # parked or not, where my car is
@@ -318,7 +336,17 @@ func _make_rival() -> void:
 	rival_body = Node3D.new()
 	rival_body.visible = false
 	main.game.add_child(rival_body)
-	_parts = Npc.build_parts(rival_body, RIVAL_LOOK)
+	_outfit = -1
+	_dress(0)
+
+func _dress(id: int) -> void:
+	if id == _outfit:
+		return
+	_outfit = id
+	for c in rival_body.get_children():
+		c.queue_free()
+	_look = Npc.outfit(id)
+	_parts = Npc.build_parts(rival_body, _look)
 
 func _clear_rival() -> void:
 	state = PackedFloat32Array()
@@ -345,13 +373,13 @@ func _show_rival(dt: float) -> void:
 		else:
 			_bump(dt)
 	elif mode == ON_FOOT:
+		_dress(int(state[11]))
 		_rival_down(rival_flags() & 1 != 0, xf)
 		rival_body.global_transform = rival_body.global_transform.interpolate_with(xf, minf(1.0, dt * 14.0))
-		var s := sin(Time.get_ticks_msec() * 0.011) * clampf(rival_velocity().length() / 5.0, 0.0, 1.0)
-		_parts.leg_l.rotation.x = s
-		_parts.leg_r.rotation.x = -s
-		_parts.arm_l.rotation.x = -s
-		_parts.arm_r.rotation.x = s
+		var pace := Vector2(state[8], state[10]).length()
+		var wild := rival_flags() & 2 != 0
+		_stride += dt * (15.0 if wild else 7.0) * clampf(pace / 1.7, 0.0, 1.0)
+		Npc.pose(_parts, _stride, (1.0 if wild else 0.55) * clampf(pace / 1.7, 0.0, 1.0), wild)
 	if mode != IN_CAR:
 		# their car stays where they left it
 		rival_car.visible = true
@@ -488,7 +516,7 @@ func _rival_down(is_down: bool, xf: Transform3D) -> void:
 	if is_down and rival_doll == null:
 		rival_doll = Ragdoll.new()
 		main.game.add_child(rival_doll)
-		rival_doll.setup(xf.orthonormalized(), _parts, RIVAL_LOOK, rival_velocity())
+		rival_doll.setup(xf.orthonormalized(), _parts, _look, rival_velocity())
 		if main.walker == null and main.car.global_position.distance_to(xf.origin) < 12.0:
 			main.score.add("FRIEND BONK", 750, true)
 			main.cam.kick(0.5)
@@ -523,7 +551,7 @@ func _begin(kind: int, length: float, wins: int) -> void:
 		if duel == NONE and connected:
 			main.set_free_play(kind == FREE_ON)
 		return
-	if duel != NONE or not connected or not kind in [STUNT, DOGFIGHT]:
+	if duel != NONE or not connected or not kind in [STUNT, DOGFIGHT, COOP]:
 		return
 	if menu:
 		toggle_menu()
@@ -539,8 +567,8 @@ func _begin(kind: int, length: float, wins: int) -> void:
 	_final_theirs = -1
 	need = clampi(wins, 1, 20)
 	duel = kind
-	if kind == DOGFIGHT:
-		main.enter_front(true)
+	if kind in [DOGFIGHT, COOP]:
+		main.enter_front(kind == DOGFIGHT, kind == COOP)
 		return
 	if main.walker:
 		main.get_in()
@@ -554,7 +582,7 @@ func _begin(kind: int, length: float, wins: int) -> void:
 	main.cam.snap()
 
 func _duel_tick(dt: float) -> void:
-	if duel == NONE:
+	if duel == NONE or duel == COOP:
 		_board.text = ""
 		return
 	if duel == DOGFIGHT:
@@ -588,22 +616,27 @@ func _final(points: int) -> void:
 		_final_theirs = points
 
 func send_hit() -> void:
-	if connected and duel == DOGFIGHT:
+	if connected and duel in [DOGFIGHT, COOP]:
 		_hit.rpc()
 
 @rpc("any_peer", "call_remote", "reliable")
 func _hit() -> void:
 	var f: Node3D = main.front
-	if duel == DOGFIGHT and f and not f.dead and not f.player.landed:
+	if duel in [DOGFIGHT, COOP] and f and not f.dead and not f.player.landed:
+		f.friend_hit()
 		f.hit_player(5.0)
 
-func report_death() -> void:
-	if connected and duel == DOGFIGHT:
-		_i_died.rpc()
+func report_death(by_friend := false) -> void:
+	if connected and duel in [DOGFIGHT, COOP]:
+		_i_died.rpc(by_friend)
 
 ## call_local so both score boards change on the same message.
 @rpc("any_peer", "call_local", "reliable")
-func _i_died() -> void:
+func _i_died(by_friend: bool) -> void:
+	if duel == COOP:
+		if main.front and multiplayer.get_remote_sender_id() != multiplayer.get_unique_id():
+			main.front.hud.note("You shot down %s. Your own side." % rival_name if by_friend else "%s is down." % rival_name, 5.0)
+		return
 	if duel != DOGFIGHT:
 		return
 	if multiplayer.get_remote_sender_id() == multiplayer.get_unique_id():
@@ -615,6 +648,63 @@ func _i_died() -> void:
 			main.front.hud.note("%s is down." % rival_name, 3.0)
 	if my_points >= need or rival_points >= need:
 		_end_duel(true)
+
+# --- co-op ---------------------------------------------------------------------
+# The host flies the enemies. The guest sees puppets and reports its hits.
+
+@rpc("authority", "call_remote", "unreliable_ordered")
+func _foes(data: PackedFloat32Array) -> void:
+	if duel != COOP or hosting or main.front == null or data.size() > 400 or data.size() % main.front.FOE != 2:
+		return
+	for f in data:
+		if not is_finite(f) or absf(f) > 1.0e6:
+			return
+	main.front.take_foes(data)
+
+func hit_foe(id: int, dmg: float) -> void:
+	_foe_hit.rpc_id(1, id, dmg)
+
+@rpc("any_peer", "call_remote", "reliable")
+func _foe_hit(id: int, dmg: float) -> void:
+	if duel == COOP and hosting and main.front and is_finite(dmg):
+		main.front.hurt_foe(id, clampf(dmg, 0.0, 999.0))
+
+func coop_kill(kind: int) -> void:
+	_coop_kill.rpc(kind)
+
+@rpc("authority", "call_local", "reliable")
+func _coop_kill(kind: int) -> void:
+	if duel == COOP and main.front:
+		main.front.reward(kind)
+
+func coop_cleared(next: int) -> void:
+	_coop_cleared.rpc(next)
+
+@rpc("authority", "call_local", "reliable")
+func _coop_cleared(next: int) -> void:
+	if duel == COOP and main.front:
+		main.front.sortie_done(clampi(next, 1, 3))
+
+# --- nukes ---------------------------------------------------------------------
+
+func send_nuke(at: Vector3, vel: Vector3) -> void:
+	if connected:
+		_nuke.rpc(main.front != null, at, vel)
+
+@rpc("any_peer", "call_remote", "reliable")
+func _nuke(in_plane: bool, at: Vector3, vel: Vector3) -> void:
+	if not connected or not at.is_finite() or not vel.is_finite() or at.length() > 3000.0 or vel.length() > 150.0:
+		return
+	if Time.get_ticks_msec() - _nuked_at < 1500:
+		return
+	if in_plane and main.front and duel in [DOGFIGHT, COOP]:
+		main.front.release_nuke(at, vel, false)
+	elif not in_plane and main.front == null:
+		main.drop_nuke(at, false)
+	else:
+		return      # we are not in the same place
+	_nuked_at = Time.get_ticks_msec()
+	main.say("%s DROPPED A NUKE" % rival_name, Color("ff4055"))
 
 func forfeit() -> void:
 	if duel != NONE:
@@ -630,11 +720,15 @@ func _end_duel(finished: bool) -> void:
 	var kind := duel
 	duel = NONE
 	countdown = 0.0
+	if kind == COOP:
+		if main.front:
+			main.leave_front(main.front.coins)
+		return
 	var won := my_points > rival_points
 	var pay := (300 if won else 100) if finished else 0
 	if kind == DOGFIGHT and main.front:
 		main.leave_front(0)
-	elif not main.walker:
+	elif not main.walker and not menu:
 		main.car.driven = true
 	main.score.coins += pay
 	main.save_game()
@@ -653,7 +747,10 @@ func toggle_menu() -> void:
 		menu.queue_free()
 		menu = null
 		listen(false)
-		if not main.walker and countdown <= 0.0:
+		get_tree().paused = false
+		if main.walker:
+			main.walker.frozen = false
+		elif countdown <= 0.0:
 			main.car.driven = true
 		return
 	menu = Menu.new()
@@ -661,3 +758,7 @@ func toggle_menu() -> void:
 	add_child(menu)
 	listen(true)
 	main.car.driven = false
+	if main.walker:
+		main.walker.frozen = true
+	# nobody should crash a plane while typing an address
+	get_tree().paused = main.front != null and not connected

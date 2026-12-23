@@ -5,6 +5,8 @@ var _list: VBoxContainer
 var _offline: VBoxContainer
 var _online: VBoxContainer
 var _free: Button
+var _modes: Array[Button] = []
+var _quit: Button
 var _shown := ""
 var _panel: PanelContainer
 
@@ -54,10 +56,16 @@ func _ready() -> void:
 	_online = VBoxContainer.new()
 	_online.add_theme_constant_override("separation", 12)
 	box.add_child(_online)
-	_online.add_child(_button("STUNT DUEL   best score in 3 minutes", func() -> void: net.challenge(net.STUNT)))
-	_online.add_child(_button("1917 DOGFIGHT   first to 5 kills", func() -> void: net.challenge(net.DOGFIGHT)))
+	for m: Array in [["1917 CO-OP   together, friendly fire on", net.COOP], ["1917 DOGFIGHT   first to 5 kills", net.DOGFIGHT], ["STUNT DUEL   best score in 3 minutes", net.STUNT]]:
+		var b := _button(m[0], func() -> void: net.challenge(m[1]))
+		_modes.append(b)
+		_online.add_child(b)
+	_quit = _button("", func() -> void:
+		net.toggle_menu()
+		net.forfeit())
+	_online.add_child(_quit)
 	_online.add_child(_button("DISCONNECT", func() -> void: net.close()))
-	box.add_child(_button("CLOSE  (ESC)", func() -> void: net.toggle_menu()))
+	box.add_child(_button("CLOSE  (N or ESC)", func() -> void: net.toggle_menu()))
 	_refresh()
 
 func _text(t: String, size: int, c: Color) -> Label:
@@ -81,6 +89,10 @@ func _button(t: String, f: Callable) -> Button:
 	b.pressed.connect(f)
 	return b
 
+## True while a text box has the keyboard, so letters go into it.
+func typing() -> bool:
+	return get_viewport().gui_get_focus_owner() is LineEdit
+
 static func local_ips() -> Array[String]:
 	var out: Array[String] = []
 	for a in IP.get_local_addresses():
@@ -94,6 +106,11 @@ func _process(_dt: float) -> void:
 func _refresh() -> void:
 	_offline.visible = not net.connected
 	_online.visible = net.connected
+	_free.visible = net.duel == net.NONE and net.main.front == null
+	for b in _modes:
+		b.visible = net.duel == net.NONE
+	_quit.visible = net.duel != net.NONE
+	_quit.text = "END CO-OP FOR BOTH OF YOU" if net.duel == net.COOP else "CALL OFF THE DUEL"
 	_free.text = "%s FREE PLAY%s" % ["STOP" if net.main.car.free_play else "START", "   for both of you" if net.connected else "   just drive, nothing to lose"]
 	var s: String = net.status if net.status != "" else "Both players need to be on the same wifi"
 	if net.hosting and not net.connected:

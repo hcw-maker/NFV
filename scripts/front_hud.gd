@@ -23,7 +23,7 @@ func _ready() -> void:
 	_marks.draw.connect(_draw_marks)
 	add_child(_marks)
 	_orders = _label(26, Control.PRESET_TOP_LEFT, 40, 30, HORIZONTAL_ALIGNMENT_LEFT)
-	_status = _label(24, Control.PRESET_BOTTOM_LEFT, 40, -268, HORIZONTAL_ALIGNMENT_LEFT)
+	_status = _label(24, Control.PRESET_BOTTOM_LEFT, 40, -301, HORIZONTAL_ALIGNMENT_LEFT)
 	_note = _label(32, Control.PRESET_CENTER_TOP, -500, 170, HORIZONTAL_ALIGNMENT_CENTER, 1000)
 	_card = ColorRect.new()
 	_card.color = Color(0.02, 0.018, 0.015)
@@ -100,6 +100,7 @@ func _process(dt: float) -> void:
 	_status.text = "AIRSPEED %3d mph%s\nALTITUDE %4d ft\nTHROTTLE %3d%%   FUEL %3d%%\nAIRFRAME %3d%%\nGUNS %s\n%s" % [
 		int(p.speed * 2.24), "  STALL" if p.stalled and not p.landed else "", int(front.altitude() * 3.28), int(p.throttle * 100), int(ceil(p.fuel * 100)), int(p.hp), guns, "   ".join(bad)]
 	_status.text += "\nT aimbot %s   G autopilot %s" % ["ON" if front.aimbot else "off", "ON" if front.autopilot else "off"]
+	_status.text += "\nB nuke %s" % ("READY" if front.nukes > 0 else "gone, land for another")
 	_marks.queue_redraw()
 
 func _draw_marks() -> void:
@@ -124,6 +125,8 @@ func _draw_marks() -> void:
 				_marks.draw_line(s + d * 17, s + d * 34, red, 2.5)
 	for t: Node3D in front.targets():
 		_mark(cam, view, t.global_position, "%dm" % int(p.global_position.distance_to(t.global_position)), Color(0.95, 0.45, 0.3, 0.85))
+	if front.coop and front.rival.visible and not front.rival.falling:
+		_mark(cam, view, front.rival.global_position, front.net.rival_name, Color(0.55, 0.85, 1.0, 0.9))
 	if front.going_home or p.hp < 45.0 or p.wounds > 0 or p.leak > 0.0 or p.ammo <= 0:
 		_mark(cam, view, front.HOME + Vector3.UP * 12.0, "AERODROME", Color(0.75, 0.9, 0.7, 0.85))
 

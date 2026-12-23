@@ -7,7 +7,10 @@ const Plane3 = preload("res://scripts/biplane.gd")
 const Hud = preload("res://scripts/front_hud.gd")
 const Sfx = preload("res://scripts/front_audio.gd")
 const Infantry = preload("res://scripts/infantry.gd")
+const Nuke = preload("res://scripts/nuke.gd")
+const FOE := 13          # floats per enemy on the wire
 const HOME := Vector3(0, 0, 900)
+const STRIP := 340.0     # half the runway; both ends are the same
 const LIMIT := 1900.0
 const FIRST: Array[String] = ["Arthur", "Edwin", "Harold", "Wilfred", "Cecil", "Thomas", "Albert", "Stanley", "Reginald", "George", "Hugh", "Leonard"]
 const LAST: Array[String] = ["Ashdown", "Pruett", "Hallam", "Winslade", "Corrigan", "Tarrant", "Mabey", "Oakes", "Fenwick", "Garrow", "Lyle", "Brandreth"]
@@ -37,6 +40,13 @@ var kills := 0
 var coins := 0
 var pain := 0.0
 var versus := false      # 1v1: no AI, no flak, just the other pilot
+var coop := false        # two players, one war; the host flies the enemies
+var launched := false    # this sortie's enemies are up
+var nukes := 1
+var _heard_home := true  # the guest has reported back since the last sortie ended
+var _ids := 0
+var _foe_age := 0.0
+var _friend_t := -99.0   # when a friend last hit us
 var net: Node
 var rival: Plane3
 var _rival_t := 0.0
@@ -54,6 +64,7 @@ const AIM_CONE := 0.6      # radians off the nose the aimbot will still hit
 var aimbot := false
 var autopilot := false
 var _final_leg := false
+var _side := 1.0          # which end the autopilot lands from: 1 south, -1 north
 var _cooling := false
 var _hammer_t := 0.0
 var _tracers: MultiMesh
@@ -68,7 +79,7 @@ var _cam_up := Vector3.UP
 
 func ground(x: float, z: float) -> float:
 	var h := _noise.get_noise_2d(x, z) * 34.0
-	var flat := smoothstep(170.0, 520.0, Vector2(x, (z - HOME.z) * 0.62).length())
+	var flat := smoothstep(170.0, 520.0, Vector2(x, (z - HOME.z) * 0.45).length())
 	var wire := lerpf(0.25, 1.0, smoothstep(150.0, 700.0, absf(z)))
 	return h * flat * wire
 
@@ -77,7 +88,7 @@ func altitude() -> float:
 
 func targets() -> Array[Node3D]:
 	var out: Array[Node3D] = []
-	if rival and rival.visible and not rival.falling:
+	if versus and rival.visible and not rival.falling:
 		out.append(rival)
 	for e in enemies:
 		if not e.falling:
@@ -96,6 +107,8 @@ func orders() -> String:
 		job = "Sortie complete. Land at the aerodrome."
 	else:
 		job = "%s: %s" % [SORTIES[sortie].name, SORTIES[sortie].text]
+	if coop:
+		job += "\nFlying with %s" % net.rival_name
 	return "%s\n%s\nVictories %d    Pilots lost %d" % [who, job, kills, fallen.size()]
 
 func _ready() -> void:
@@ -132,9 +145,9 @@ func _ready() -> void:
 	add_child(infantry)
 	sfx = Sfx.new()
 	add_child(sfx)
-	if versus:
+	if versus or coop:
 		rival = Plane3.new()
-		rival.enemy = true
+		rival.enemy = versus
 		rival.visible = false
 		rival.position = Vector3(0, -500, 0)
 		add_child(rival)
@@ -144,9 +157,11 @@ func _ready() -> void:
 	add_child(hud)
 	if versus:
 		hud.card("%s\nagainst\n%s" % [net.my_name, net.rival_name], 0.8)
+	elif coop:
+		hud.card("NOVEMBER 1917\n\n%s and %s\n\nTry not to shoot each other." % [net.my_name, net.rival_name], 1.6)
 	else:
 		hud.card("THE WESTERN FRONT\nNOVEMBER 1917\n\nThe average new pilot lasts eleven days.\n\n%s\naged %d, of %s" % [pilot.name, pilot.age, pilot.home], 3.6)
-	hud.note("SHIFT throttle up   CTRL throttle down\nS pull up   W nose down   A/D roll   Q/E rudder\nSPACE guns   F1 all controls\nG autopilot   T aimbot   R clear a jam", 14.0)
+	hud.note("SHIFT throttle up   CTRL throttle down\nS pull up   W nose down   A/D roll   Q/E rudder\nSPACE guns   F1 all controls\nG autopilot   T aimbot   B nuke   R clear a jam", 14.0)
 
 func _new_pilot() -> void:
 	pilot = {"name": "2nd Lt. %s %s" % [FIRST.pick_random(), LAST.pick_random()], "age": randi_range(18, 23), "home": HOMES.pick_random()}
@@ -154,7 +169,7 @@ func _new_pilot() -> void:
 		player.queue_free()
 	player = Plane3.new()
 	player.landed = true
-	player.position = HOME + Vector3(0, 1.55, 200)
+	player.position = HOME + Vector3((8.0 if net.hosting else -8.0) if coop else 0.0, 1.55, 200)
 	add_child(player)
 	dead = false
 	airborne = false
@@ -169,10 +184,13 @@ func _new_pilot() -> void:
 		player.throttle = 1.0
 		player.reset_physics_interpolation()
 		airborne = true
+	nukes = 1
+	_friend_t = -99.0
 	_flight_time = 0.0
 	oil = 0.0
 	_cam_up = Vector3.UP
-	_clear_enemies()
+	if not coop:
+		_clear_enemies()
 	bullets.clear()
 	_place_camera(1.0)
 
@@ -183,59 +201,252 @@ func _clear_enemies() -> void:
 		b.queue_free()
 	enemies.clear()
 	balloons.clear()
+	launched = false
 
 func _launch_sortie() -> void:
 	var s := SORTIES[sortie]
+	launched = true
 	for i in s.scouts + (1 if s.ace else 0):
-		var e := Plane3.new()
-		e.enemy = true
-		e.ace = s.ace and i == 0
-		e.max_hp = 95.0 if e.ace else 42.0
-		e.hp = e.max_hp
+		_ids += 1
+		var e := _make_foe(_ids, s.ace and i == 0)
 		e.position = Vector3(-220 + i * 190, 230 + i * 25, -520 - i * 60)
 		e.rotation.y = PI
 		e.speed = 42.0
 		e.throttle = 1.0
-		e.set_meta("evade", 0.0)
-		e.set_meta("burst", randf() * 2.0)
-		e.set_meta("jink", 1.0)
-		add_child(e)
-		enemies.append(e)
 	for i in s.balloons:
-		var b := Node3D.new()
+		_ids += 1
 		var x: float = -190.0 + i * 380.0
-		b.position = Vector3(x, 165, -330)
-		add_child(b)
-		var skin := Kit.mat(Color("8a8264"), 0.9)
-		var bag := MeshInstance3D.new()
-		var cap := CapsuleMesh.new()
-		cap.radius = 6.5
-		cap.height = 28.0
-		bag.mesh = cap
-		bag.material_override = skin
-		bag.rotation.x = PI / 2
-		b.add_child(bag)
-		for a: float in [0.6, -0.6, PI]:
-			var fin := Kit.box(b, Vector3(0.5, 7, 6), Vector3(sin(a) * 6.0, cos(a) * 5.0, -13), skin)
-			fin.rotation.z = -a
-		Kit.box(b, Vector3(1.6, 1.4, 1.6), Vector3(0, -13, 0), Kit.mat(Color("4a3a26"), 0.9))
-		var h: float = 165.0 - ground(x, -330)
-		Kit.box(b, Vector3(0.08, h - 6.0, 0.08), Vector3(0, -h * 0.5 - 3.0, 0), Kit.mat(Color("2b2b2e"), 0.6))
-		b.set_meta("hp", 34.0)
-		balloons.append(b)
+		_make_balloon(_ids, Vector3(x, 165, -330))
+
+func _make_foe(id: int, ace: bool) -> Plane3:
+	var e := Plane3.new()
+	e.enemy = true
+	e.ace = ace
+	e.max_hp = 95.0 if ace else 42.0
+	e.hp = e.max_hp
+	e.set_meta("id", id)
+	e.set_meta("evade", 0.0)
+	e.set_meta("burst", randf() * 2.0)
+	e.set_meta("jink", 1.0)
+	add_child(e)
+	enemies.append(e)
+	return e
+
+func _make_balloon(id: int, at: Vector3) -> Node3D:
+	var b := Node3D.new()
+	b.position = at
+	add_child(b)
+	var skin := Kit.mat(Color("8a8264"), 0.9)
+	var bag := MeshInstance3D.new()
+	var cap := CapsuleMesh.new()
+	cap.radius = 6.5
+	cap.height = 28.0
+	bag.mesh = cap
+	bag.material_override = skin
+	bag.rotation.x = PI / 2
+	b.add_child(bag)
+	for a: float in [0.6, -0.6, PI]:
+		var fin := Kit.box(b, Vector3(0.5, 7, 6), Vector3(sin(a) * 6.0, cos(a) * 5.0, -13), skin)
+		fin.rotation.z = -a
+	Kit.box(b, Vector3(1.6, 1.4, 1.6), Vector3(0, -13, 0), Kit.mat(Color("4a3a26"), 0.9))
+	var h: float = at.y - ground(at.x, at.z)
+	Kit.box(b, Vector3(0.08, h - 6.0, 0.08), Vector3(0, -h * 0.5 - 3.0, 0), Kit.mat(Color("2b2b2e"), 0.6))
+	b.set_meta("hp", 34.0)
+	b.set_meta("id", id)
+	balloons.append(b)
+	return b
+
+# --- co-op -------------------------------------------------------------------
+
+func _guest() -> bool:
+	return coop and not net.hosting
+
+## Host: every enemy as [id, position, rotation, velocity, kind, flags].
+func pack_foes() -> PackedFloat32Array:
+	var out := PackedFloat32Array([sortie, 1.0 if launched else 0.0])
+	for e in enemies:
+		var r := e.basis.get_rotation_quaternion()
+		out.append_array(PackedFloat32Array([e.get_meta("id"), e.position.x, e.position.y, e.position.z, r.x, r.y, r.z, r.w, e.velocity.x, e.velocity.y, e.velocity.z, net.ACE if e.ace else net.SCOUT, (1 if e.firing else 0) | (2 if e.falling else 0) | (8 if e.hp < e.max_hp * 0.55 else 0)]))
+	for b in balloons:
+		out.append_array(PackedFloat32Array([b.get_meta("id"), b.position.x, b.position.y, b.position.z, 0, 0, 0, 1, 0, 0, 0, net.BALLOON, 0]))
+	return out
+
+## Guest: make, move and remove puppets to match the host's list.
+func take_foes(d: PackedFloat32Array) -> void:
+	if int(d[0]) < sortie:
+		return      # sent before the host told us the sortie was won
+	sortie = clampi(int(d[0]), 0, SORTIES.size())
+	if d[1] > 0.5 and not launched and sortie < SORTIES.size():
+		going_home = false
+		hud.note(SORTIES[sortie].name + "\n" + SORTIES[sortie].text, 5.0)
+	launched = d[1] > 0.5
+	_foe_age = 0.0
+	var seen := {}
+	for i in range(2, d.size(), FOE):
+		var id := int(d[i])
+		var r := Quaternion(d[i + 4], d[i + 5], d[i + 6], d[i + 7])
+		if absf(r.length() - 1.0) > 0.1:
+			return
+		seen[id] = true
+		var at := Vector3(d[i + 1], d[i + 2], d[i + 3])
+		var foe := _foe(id)
+		if foe == null:
+			foe = _make_balloon(id, at) if int(d[i + 11]) == net.BALLOON else _make_foe(id, int(d[i + 11]) == net.ACE)
+			foe.position = at
+		foe.set_meta("xf", Transform3D(Basis(r.normalized()), at))
+		foe.set_meta("vel", Vector3(d[i + 8], d[i + 9], d[i + 10]).limit_length(150.0))
+		foe.set_meta("flags", int(d[i + 12]))
+	for e: Plane3 in enemies.duplicate():
+		if not seen.has(e.get_meta("id")):
+			explode(e.position, 1.0, true)
+			enemies.erase(e)
+			e.queue_free()
+	for b: Node3D in balloons.duplicate():
+		if not seen.has(b.get_meta("id")):
+			explode(b.position, 2.6, false)
+			balloons.erase(b)
+			b.queue_free()
+
+func _foe(id: int) -> Node3D:
+	for e in enemies:
+		if e.get_meta("id") == id:
+			return e
+	for b in balloons:
+		if b.get_meta("id") == id:
+			return b
+	return null
+
+func _puppet_foes(dt: float) -> void:
+	_foe_age += dt
+	for e in enemies:
+		if not e.has_meta("xf"):
+			continue
+		var was := e.falling
+		var v: Vector3 = e.get_meta("vel")
+		var xf: Transform3D = e.get_meta("xf")
+		e.puppet_step(xf.translated(v * minf(_foe_age, 0.25)), v, int(e.get_meta("flags")) & 10, dt)
+		if e.falling and not was:
+			explode(e.position, 0.5, false)
+			_shed(e)
+		if not dead and not e.falling and not player.landed and e.position.distance_to(player.position) < 4.0:
+			_hit_enemy(e, 999.0)
+			player.hurt(70.0)
+			pain = 1.0
+		_foe_guns(e, int(e.get_meta("flags")) & 1 != 0 and not e.falling, dt)
+
+func hurt_foe(id: int, dmg: float) -> void:
+	var foe := _foe(id)
+	if foe is Plane3:
+		if not foe.falling:
+			_hit_enemy(foe, dmg)
+	elif foe:
+		_hit_balloon(foe, dmg)
+
+func friend_hit() -> void:
+	_friend_t = Time.get_ticks_msec() * 0.001
+	if coop:
+		hud.note("%s is shooting YOU!" % net.rival_name, 2.5)
+
+## A kill, paid to everyone in the war.
+func reward(kind: int) -> void:
+	var pay: int = {net.SCOUT: 50, net.ACE: 150, net.BALLOON: 40}.get(kind, 0)
+	kills += 1
+	coins += pay
+	var text: String = ["He's burning.", "Down he goes.", "He never saw you.", "Somebody's son."].pick_random()
+	if kind == net.ACE:
+		text = "The black machine is falling."
+	elif kind == net.BALLOON:
+		text = "Balloon burning."
+	hud.note("%s  +%d coins" % [text, pay], 3.5)
+
+func _paid(kind: int) -> void:
+	if coop:
+		net.coop_kill(kind)
+	else:
+		reward(kind)
+
+func sortie_done(next: int) -> void:
+	sortie = next
+	launched = false
+	going_home = true
+	coins += 100 * sortie
+	hud.note("The sky is empty. Go home.\n+%d coins" % (100 * sortie), 6.0)
+
+# --- the nuke ----------------------------------------------------------------
+
+func drop_nuke() -> void:
+	if dead or player.falling:
+		return
+	if player.landed:
+		hud.note("Get off the ground first.", 2.0)
+		return
+	if nukes <= 0:
+		hud.note("No nuke left. Land at the aerodrome for another.", 3.0)
+		return
+	nukes -= 1
+	var at := player.position - player.basis.y * 2.5
+	release_nuke(at, player.velocity, true)
+	net.send_nuke(at, player.velocity)
+	hud.note("Nuke away. FLY!", 4.0)
+
+func release_nuke(at: Vector3, vel: Vector3, mine: bool) -> void:
+	var n := Nuke.new()
+	n.mine = mine
+	n.position = at
+	n.velocity = vel
+	n.drag = 1.1
+	n.sink = 42.0
+	n.size = 1.7
+	n.wave_speed = 210.0
+	n.reach = 700.0
+	n.floor_at = ground
+	n.burst.connect(func() -> void:
+		_shake = 1.0
+		infantry.shell(n.position, 330.0))
+	n.wave.connect(func(r0: float, r1: float) -> void: _nuke_wave(n, r0, r1))
+	add_child(n)
+
+func _nuke_wave(n: Node3D, r0: float, r1: float) -> void:
+	var caught := func(p: Vector3) -> bool:
+		var d := p.distance_to(n.position)
+		return d >= r0 and d < r1
+	# planes and balloons are matchwood; in co-op the host says who is gone
+	if not _guest():
+		for e: Plane3 in enemies.duplicate():
+			if not e.falling and caught.call(e.position):
+				_hit_enemy(e, 999.0)
+		for b: Node3D in balloons.duplicate():
+			if caught.call(b.position):
+				_hit_balloon(b, 999.0)
+	if dead or not caught.call(player.position):
+		return
+	var dist := player.position.distance_to(n.position)
+	_shake = 1.0
+	if not n.mine:
+		_friend_t = Time.get_ticks_msec() * 0.001
+	if player.landed:
+		if dist < 260.0:
+			_die()
+		return
+	# survivable if you ran for it
+	var dmg := remap(clampf(dist, 260.0, 430.0), 260.0, 430.0, 130.0, 0.0)
+	if dmg > 0.0:
+		hit_player(dmg)
 
 func _physics_process(dt: float) -> void:
 	pain = maxf(0.0, pain - dt * 1.3)
 	_shake = maxf(0.0, _shake - dt * 1.6)
 	if rival:
 		_rival_step(dt)
+	if _guest():
+		_puppet_foes(dt)
 	if dead:
 		_dead_t += dt
 		if versus and _dead_t > 3.0:
 			next_pilot()
 	else:
 		_fly_player(dt)
-	for i in range(enemies.size() - 1, -1, -1):
+	for i in range(-1 if _guest() else enemies.size() - 1, -1, -1):
 		var e := enemies[i]
 		if not e.falling:
 			_think(e, dt)
@@ -244,7 +455,8 @@ func _physics_process(dt: float) -> void:
 			explode(e.position, 1.0, true)
 			e.queue_free()
 			enemies.remove_at(i)
-		elif not dead and not e.falling and not player.landed and e.position.distance_to(player.position) < 4.0:
+			continue
+		if not dead and not e.falling and not player.landed and e.position.distance_to(player.position) < 4.0:
 			_hit_enemy(e, 999.0)
 			player.hurt(70.0)
 			pain = 1.0
@@ -260,6 +472,7 @@ func _rival_step(dt: float) -> void:
 		rival.visible = false
 		return
 	var was := rival.falling
+	rival.landed = net.rival_flags() & 64 != 0
 	rival.puppet_step(net.rival_xform(), net.rival_velocity(), net.rival_flags(), dt)
 	if rival.falling and not was and rival.visible:
 		explode(rival.position, 0.5, false)
@@ -273,7 +486,7 @@ func _rival_step(dt: float) -> void:
 		rival.flash(true)
 		bullets.append({"p": rival.muzzle(), "v": -rival.basis.z * 360.0, "t": 1.0, "mine": false, "show": true})
 		sfx.play("gun", 60.0 + rival.position.distance_to(player.position))
-	if not dead and rival.visible and not rival.falling and not player.landed and rival.position.distance_to(player.position) < 4.0:
+	if not dead and rival.visible and not rival.falling and not player.landed and not rival.landed and rival.position.distance_to(player.position) < 4.0:
 		hit_player(70.0)
 
 func _fly_player(dt: float) -> void:
@@ -283,6 +496,12 @@ func _fly_player(dt: float) -> void:
 	p.yaw = Input.get_axis("roll_left", "roll_right")
 	var lever := Input.get_axis("throttle_down", "boost")
 	var trigger := Input.is_action_pressed("handbrake")
+	if net.menu:
+		p.pitch = 0.0
+		p.roll = 0.0
+		p.yaw = 0.0
+		lever = 0.0
+		trigger = false
 	if not bot.is_empty():
 		p.pitch = bot.get("pitch", 0.0)
 		p.roll = bot.get("roll", 0.0)
@@ -319,7 +538,7 @@ func _fly_player(dt: float) -> void:
 			sfx.play("click")
 		elif p.jam_left > 0 or p.ammo <= 0:
 			sfx.play("click")
-	if p.jam_left > 0 and (Input.is_action_just_pressed("reset_car") or bot.get("hammer", false)):
+	if p.jam_left > 0 and ((Input.is_action_just_pressed("reset_car") and not net.menu) or bot.get("hammer", false)):
 		p.jam_left -= 1
 		sfx.play("thud")
 		if p.jam_left == 0:
@@ -338,17 +557,20 @@ func _fly_player(dt: float) -> void:
 		_flight_time += dt
 		if not airborne:
 			airborne = true
-			if not going_home:
+			if not going_home and not coop:
 				_launch_sortie()
 				hud.note(SORTIES[sortie].name + "\n" + SORTIES[sortie].text, 5.0)
 	elif airborne and p.speed < 2.0 and _at_home():
 		airborne = false
 		p.repair()
+		nukes = 1
 		oil = 0.0
 		if versus:
 			hud.note("Patched, fuelled, rearmed. Back up.", 4.0)
 		elif going_home:
 			_debrief()
+		elif coop:
+			hud.note("Patched, fuelled, rearmed. Get back up there.", 5.0)
 		else:
 			# landed mid-fight: patched up, but the job is still waiting
 			_clear_enemies()
@@ -358,7 +580,8 @@ func _fly_player(dt: float) -> void:
 		_die()
 
 func _at_home() -> bool:
-	return Vector2(player.position.x - HOME.x, player.position.z - HOME.z).length() < 330.0
+	# the whole strip plus room to roll out past either end
+	return absf(player.position.x - HOME.x) < 200.0 and absf(player.position.z - HOME.z) < STRIP + 180.0
 
 func _debrief() -> void:
 	if sortie >= SORTIES.size():
@@ -368,12 +591,26 @@ func _debrief() -> void:
 	hud.note("Down in one piece. %d coins earned so far.\nTake off again for %s, or press E to climb out." % [coins, SORTIES[sortie].name], 9.0)
 
 func _check_sortie() -> void:
+	if _guest():
+		return
+	if coop:
+		# the first machine up starts the next sortie for both
+		# the guest's "ready" flag is stale until it has heard that the sortie is over
+		var ready: bool = rival.visible and net.rival_flags() & 128 != 0
+		if not ready:
+			_heard_home = true
+		var up: bool = (airborne and not going_home) or (ready and _heard_home)
+		if not launched and up and sortie < SORTIES.size():
+			going_home = false
+			_launch_sortie()
+			hud.note(SORTIES[sortie].name + "\n" + SORTIES[sortie].text, 5.0)
+		elif launched and enemies.is_empty() and balloons.is_empty():
+			_heard_home = false
+			net.coop_cleared(sortie + 1)
+		return
 	if dead or going_home or not airborne or not enemies.is_empty() or not balloons.is_empty():
 		return
-	sortie += 1
-	coins += 100 * sortie
-	going_home = true
-	hud.note("The sky is empty. Go home.\n+%d coins" % (100 * sortie), 6.0)
+	sortie_done(sortie + 1)
 
 func _die() -> void:
 	dead = true
@@ -385,8 +622,9 @@ func _die() -> void:
 	fallen.append(pilot.name)
 	var m := int(_flight_time / 60.0)
 	var how := "%d minute%s" % [m, "" if m == 1 else "s"] if m > 0 else "%d seconds" % int(_flight_time)
+	if versus or coop:
+		net.report_death(Time.get_ticks_msec() * 0.001 - _friend_t < 8.0)
 	if versus:
-		net.report_death()
 		return
 	var letter: String = LETTERS.pick_random() % pilot.name.get_slice(" ", 3)
 	letter = letter.replace(". ", ".\n").replace(", he", ",\nhe").replace(", your", ",\nyour").replace(", I", ",\nI").replace(", we", ",\nwe")
@@ -410,6 +648,15 @@ func can_leave() -> bool:
 	return (dead and _dead_t > 2.6) or (player.landed and player.speed < 2.0 and _at_home())
 
 func _process(dt: float) -> void:
+	if not net.menu:
+		_keys()
+	_place_camera(dt)
+	for b in balloons:
+		b.rotation.y = sin(Time.get_ticks_msec() * 0.0003 + b.position.x) * 0.2
+
+func _keys() -> void:
+	if Input.is_action_just_pressed("nuke"):
+		drop_nuke()
 	if Input.is_action_just_pressed("aimbot"):
 		aimbot = not aimbot
 		hud.note("AIMBOT " + ("ON" if aimbot else "OFF"), 2.0)
@@ -422,9 +669,6 @@ func _process(dt: float) -> void:
 		next_pilot()
 	elif not dead and Input.is_action_just_pressed("interact") and can_leave():
 		leave.emit(coins)
-	_place_camera(dt)
-	for b in balloons:
-		b.rotation.y = sin(Time.get_ticks_msec() * 0.0003 + b.position.x) * 0.2
 
 func _place_camera(dt: float) -> void:
 	var xf := player.get_global_transform_interpolated() if player.is_inside_tree() else player.transform
@@ -520,12 +764,17 @@ func _autopilot(dt: float) -> bool:
 		_cooling = true
 	elif p.heat < 0.3:
 		_cooling = false
+	if aimbot and coop and aim_target() == rival:
+		return false     # the autopilot has manners, even if you do not
 	return best != null and not _cooling and dist < 300.0 and off < (AIM_CONE if aimbot else 0.09)
 
 ## Out past the end of the strip, turn in, slide down the centreline.
 func _fly_home(above: float) -> void:
 	var p := player
-	var start := Vector3(0, 0, HOME.z + 850.0)
+	if not _final_leg:
+		_side = 1.0 if p.position.z > HOME.z else -1.0
+	# the north gate is closer in, to stay clear of the trenches
+	var start := Vector3(0, 0, HOME.z + (850.0 if _side > 0.0 else -700.0))
 	start.y = ground(start.x, start.z) + 120.0
 	if not _final_leg:
 		var out := Vector2(p.position.x - start.x, p.position.z - start.z).length()
@@ -536,13 +785,14 @@ func _fly_home(above: float) -> void:
 		steer(p, goal)
 		p.throttle = 1.0
 		return
-	var down := HOME.z + 170.0
-	if p.position.z < HOME.z - 60.0:
+	var along := (p.position.z - HOME.z) * _side    # metres still to run, 0 at mid-field
+	var down := 170.0
+	if along < -60.0:
 		_final_leg = false      # too long: go round again
 		return
-	var ahead := p.position.z - 95.0
+	var ahead := along - 95.0
 	var height := clampf((ahead - down) * 0.13, 0.0, 95.0)
-	var floor_y := ground(0.0, ahead)
+	var floor_y := ground(0.0, HOME.z + ahead * _side)
 	if above < 9.0:
 		# flare: hold it off and let it settle
 		var tilt: float = -p.basis.z.y
@@ -550,25 +800,35 @@ func _fly_home(above: float) -> void:
 		p.roll = clampf(p.basis.x.y * 2.0, -1.0, 1.0)
 		p.throttle = 0.12
 		return
-	steer(p, Vector3(-p.position.x, floor_y + height - p.position.y, -95.0))
+	steer(p, Vector3(-p.position.x, floor_y + height - p.position.y, -95.0 * _side))
 	p.throttle = clampf((32.0 - p.speed) * 0.25 + 0.35, 0.0, 1.0)
 
 # --- fighting ----------------------------------------------------------------
 
+## The nearest player who is actually flying.
+func _prey(e: Plane3) -> Plane3:
+	var best: Plane3 = null
+	if not dead and not player.landed:
+		best = player
+	if coop and rival.visible and not rival.falling and not rival.landed:
+		if best == null or rival.position.distance_to(e.position) < best.position.distance_to(e.position):
+			best = rival
+	return best
+
 func _think(e: Plane3, dt: float) -> void:
 	var evade: float = maxf(0.0, e.get_meta("evade") - dt)
 	e.set_meta("evade", evade)
-	var to := player.position - e.position
-	var dist := to.length()
-	var lead := player.position + player.velocity * dist / 330.0 * 0.85
-	var goal := lead - e.position
-	if dead or player.landed:
-		goal = Vector3(sin(e.position.z * 0.01) * 200.0, 240, -250) - e.position
-	elif evade > 0.0:
-		var j: float = e.get_meta("jink")
-		goal = -e.basis.z * 60.0 + e.basis.x * 70.0 * j + Vector3.UP * 25.0 * sin(evade * 3.0)
-	elif dist < 45.0:
-		goal = e.basis.x * 60.0 * e.get_meta("jink") - e.basis.z * 40.0 + Vector3.UP * 30.0
+	var prey := _prey(e)
+	var dist := INF
+	var goal := Vector3(sin(e.position.z * 0.01) * 200.0, 240, -250) - e.position
+	if prey:
+		dist = prey.position.distance_to(e.position)
+		goal = prey.position + prey.velocity * dist / 330.0 * 0.85 - e.position
+		if evade > 0.0:
+			var j: float = e.get_meta("jink")
+			goal = -e.basis.z * 60.0 + e.basis.x * 70.0 * j + Vector3.UP * 25.0 * sin(evade * 3.0)
+		elif dist < 45.0:
+			goal = e.basis.x * 60.0 * e.get_meta("jink") - e.basis.z * 40.0 + Vector3.UP * 30.0
 	var above: float = e.position.y - ground(e.position.x, e.position.z)
 	if above < 55.0:
 		goal = Vector3(-e.basis.z.x, 0, -e.basis.z.z).normalized() * 40.0 + Vector3.UP * 45.0
@@ -580,21 +840,30 @@ func _think(e: Plane3, dt: float) -> void:
 	if burst < -0.7:
 		burst = randf_range(0.8, 1.6) if e.ace else randf_range(1.4, 2.8)
 	e.set_meta("burst", burst)
+	e.firing = prey != null and burst < 0.0 and off < 0.11 and dist < 260.0 and evade <= 0.0
+	_foe_guns(e, e.firing, dt)
+
+## Runs on both machines in co-op: each one checks the rounds against its own player.
+func _foe_guns(e: Plane3, on: bool, dt: float) -> void:
 	e.flash(false)
-	if burst < 0.0 and off < 0.11 and dist < 260.0 and not dead and not player.landed and evade <= 0.0:
-		var tick: float = e.get_meta("tick", 0.0) - dt
-		if tick <= 0.0:
-			tick = 0.12
-			_shoot(e, 0.014 if e.ace else 0.026)
-			e.flash(true)
-			sfx.play("gun", 90.0 + dist)
-		e.set_meta("tick", tick)
+	if not on:
+		return
+	var tick: float = e.get_meta("tick", 0.0) - dt
+	if tick <= 0.0:
+		tick = 0.12
+		_shoot(e, 0.014 if e.ace else 0.026)
+		e.flash(true)
+		sfx.play("gun", 90.0 + e.position.distance_to(player.position))
+	e.set_meta("tick", tick)
 
 ## Closest thing to the nose, inside the cone and in range.
 func aim_target() -> Node3D:
 	var best: Node3D = null
 	var best_off := AIM_CONE
-	for t in targets():
+	var all := targets()
+	if coop and rival.visible and not rival.falling and not rival.landed:
+		all.append(rival)      # it does not care whose side they are on
+	for t in all:
 		var to := t.position - player.position
 		var off := to.angle_to(-player.basis.z)
 		if to.length() < 420.0 and off < best_off:
@@ -654,14 +923,7 @@ func _move_bullets(dt: float) -> void:
 			for t in balloons:
 				if _segment_dist(a, b.p, t.position) < 8.0:
 					gone = true
-					t.set_meta("hp", t.get_meta("hp") - 2.0)
-					if t.get_meta("hp") <= 0.0:
-						balloons.erase(t)
-						explode(t.position, 2.6, false)
-						t.queue_free()
-						kills += 1
-						coins += 40
-						hud.note("Balloon burning.  +40 coins", 3.0)
+					_hit_balloon(t, 2.0)
 					break
 		elif not b.has("show") and not dead and not player.landed and _segment_dist(a, b.p, player.position) < 2.0:
 			gone = true
@@ -674,17 +936,28 @@ func _move_bullets(dt: float) -> void:
 		var up := Vector3.RIGHT if absf(v.normalized().y) > 0.98 else Vector3.UP
 		_tracers.set_instance_transform(i, Transform3D(Basis.looking_at(v, up), bullets[i].p))
 
+func _hit_balloon(t: Node3D, dmg: float) -> void:
+	if _guest():
+		net.hit_foe(t.get_meta("id"), dmg)
+		return
+	t.set_meta("hp", t.get_meta("hp") - dmg)
+	if t.get_meta("hp") <= 0.0:
+		balloons.erase(t)
+		explode(t.position, 2.6, false)
+		t.queue_free()
+		_paid(net.BALLOON)
+
 func _hit_enemy(e: Plane3, dmg: float) -> void:
+	if _guest():
+		net.hit_foe(e.get_meta("id"), dmg)
+		return
 	if e.get_meta("evade") <= 0.0 and randf() < 0.3:
 		e.set_meta("evade", randf_range(1.2, 2.4))
 		e.set_meta("jink", [-1.0, 1.0].pick_random())
 	if e.hurt(dmg):
-		var pay := 150 if e.ace else 50
-		kills += 1
-		coins += pay
 		explode(e.position, 0.5, false)
 		_shed(e)
-		hud.note(("The black machine is falling." if e.ace else ["He's burning.", "Down he goes.", "He never saw you.", "Somebody's son."].pick_random()) + "  +%d coins" % pay, 3.5)
+		_paid(net.ACE if e.ace else net.SCOUT)
 
 func hit_player(dmg: float) -> void:
 	pain = minf(1.0, pain + dmg * 0.09)
@@ -988,9 +1261,16 @@ func _scenery() -> void:
 		parked.position = Vector3(36, 1.55, 812 + i * 26)
 		parked.rotation.y = PI / 2
 		add_child(parked)
-	for i in 14:
+	for i in 22:
 		for s: float in [-1.0, 1.0]:
-			Kit.box(self, Vector3(0.5, 0.9, 0.5), Vector3(s * 24, 0.45, 690 + i * 32), canvas)
+			Kit.box(self, Vector3(0.5, 0.9, 0.5), Vector3(s * 24, 0.45, HOME.z - STRIP + 2.0 + i * 32), canvas)
+	# a row of flares across each end, so either approach is easy to find
+	var flare := Kit.neon(Color("ffb45a"), 4.0)
+	for end: float in [-1.0, 1.0]:
+		for i in 9:
+			var at := Vector3(-24.0 + i * 6.0, 0.0, HOME.z + end * STRIP)
+			at.y = ground(at.x, at.z) + 0.25
+			Kit.box(self, Vector3(0.7, 0.5, 0.7), at, flare)
 
 func _clouds() -> void:
 	var rng := RandomNumberGenerator.new()

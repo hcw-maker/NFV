@@ -63,6 +63,21 @@ func _physics_process(dt: float) -> void:
 	while ragdolls.size() > MAX_RAGDOLLS:
 		ragdolls.pop_front().queue_free()
 
+## The shock wave just swept from `r0` to `r1`. Returns how many people it caught.
+func blast(at: Vector3, r0: float, r1: float) -> int:
+	var hit := 0
+	for i in range(npcs.size() - 1, -1, -1):
+		var away := npcs[i].global_position - at
+		var d := away.length()
+		if d < r0 or d >= r1:
+			continue
+		hit += 1
+		# only a few get the full ragdoll at once, or the frame rate pays for it
+		if ragdolls.size() < MAX_RAGDOLLS:
+			ragdolls.append(npcs[i].ragdoll(away.normalized() * lerpf(38.0, 14.0, d / 190.0) + Vector3.UP * 9.0))
+		_remove(i)
+	return hit
+
 func _remove(i: int) -> void:
 	npcs[i].queue_free()
 	npcs.remove_at(i)

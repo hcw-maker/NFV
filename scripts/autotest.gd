@@ -44,7 +44,7 @@ func _run() -> void:
 		if a.begins_with("--only="):
 			only = a.trim_prefix("--only=")
 	await wait(1.0)
-	for g: String in ["drive", "loops", "jumps", "crowd", "beach", "garage", "maxed", "foot", "help", "free", "flight", "combat", "auto", "perf", "frontperf", "look"]:
+	for g: String in ["drive", "loops", "jumps", "crowd", "beach", "garage", "maxed", "foot", "menu", "nuke", "help", "free", "flight", "combat", "auto", "land", "perf", "nukeperf", "frontperf", "look"]:
 		if only == g or (only == "" and not "perf" in g and g != "look"):
 			await call("_test_" + g)
 	if shots:
@@ -233,6 +233,131 @@ func _test_maxed() -> void:
 	await wait(0.6)
 	check("maxed car corners flat", car.global_basis.y.y > 0.9)
 
+func _press(action: String) -> void:
+	Input.action_press(action)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	Input.action_release(action)
+	await get_tree().process_frame
+
+func _test_menu() -> void:
+	var net: Node = main.net
+	await wait(1.0)
+	await _press("multiplayer")
+	check("menu opens in the car", net.menu != null and not main.car.driven)
+	await _press("multiplayer")
+	check("N closes it again", net.menu == null and main.car.driven)
+	main.get_out()
+	await _press("multiplayer")
+	check("menu opens on foot", net.menu != null and main.walker.frozen)
+	await _press("pause")
+	check("ESC closes it", net.menu == null and not main.walker.frozen and not get_tree().paused)
+	main.get_in()
+	main.garage.open()
+	await wait(0.3)
+	await _press("multiplayer")
+	check("menu opens in the garage", net.menu != null and not main.garage.is_open)
+	await _press("multiplayer")
+	await _press("pause")
+	check("game is paused", get_tree().paused)
+	await _press("multiplayer")
+	check("menu opens when paused", net.menu != null)
+	await _press("multiplayer")
+	check("and nothing stays paused", net.menu == null and not get_tree().paused)
+	var f: Node3D = await _go_front()
+	f.hud.card("", 0.01)
+	await _press("multiplayer")
+	await shot("50_menu_plane")
+	check("menu opens in the plane", net.menu != null and get_tree().paused)
+	await _press("aimbot")
+	check("typing does not work the plane", not f.aimbot)
+	await _press("multiplayer")
+	check("back to flying", net.menu == null and not get_tree().paused)
+	await _press("pause")
+	await _press("multiplayer")
+	check("menu opens from the pause card", net.menu != null and not main._card_up)
+	await _press("multiplayer")
+
+## Real time, needs a window: frame times from launch until the cloud is up.
+func _test_nukeperf() -> void:
+	place(Vector3(-20, 0.7, 380), 0.0, 0.0, {"throttle": 0.0})
+	await get_tree().create_timer(2.0).timeout
+	for label: String in ["before", "during nuke"]:
+		if label != "before":
+			main.launch_nuke()
+		var times: Array[float] = []
+		var last := Time.get_ticks_usec()
+		var end := last + (4000000 if label == "before" else 10000000)
+		while last < end:
+			await get_tree().process_frame
+			var now := Time.get_ticks_usec()
+			times.append((now - last) / 1000.0)
+			last = now
+		times.sort()
+		print("  %s: %.0f fps average, slowest 1%% %.0f ms, worst %.0f ms" % [label, times.size() * 1000.0 / times.reduce(func(a: float, b: float) -> float: return a + b), times[int(times.size() * 0.99)], times[-1]])
+
+func _test_nuke() -> void:
+	place(Vector3(-20, 0.7, 380), 0.0, 0.0, {"throttle": 0.0})
+	await wait(1.0)
+	main.launch_nuke()
+	check("one at a time", main.nuke_wait > 0.0)
+	var n: Node3D = main.game.get_children().filter(func(c: Node) -> bool: return c.get_script() == main.Nuke)[0]
+	var t := 0.0
+	while n.age < 0.0 and t < 8.0:
+		await wait(0.1)
+		t += 0.1
+	check("nuke lands", n.age >= 0.0, "%.1fs at %s" % [t, n.global_position])
+	var top := 0.0
+	var high := 0.0
+	for i in 40:
+		await wait(0.05)
+		top = maxf(top, main.car.linear_velocity.length())
+		high = maxf(high, main.car.global_position.y)
+	await shot("51_nuke_miami")
+	check("shock wave throws the car", top > 15.0 and high > 2.0, "%.0f m/s, %.1f m up" % [top, high])
+	await wait(1.0)
+	check("bonks a crowd", has("NUKED"), str(main.score.history))
+	await wait(1.5)
+	await shot("52_nuke_cloud")
+	await wait(4.0)
+	check("car survives", main.car.global_position.is_finite() and main.car.global_position.y > -3.0, str(main.car.global_position))
+	var f: Node3D = await _go_front()
+	var p: Node3D = f.player
+	f.hud.card("", 0.01)
+	f.drop_nuke()
+	check("not on the ground", f.nukes == 1)
+	p.landed = false
+	p.position = Vector3(0, 260, 100)
+	p.basis = Basis()
+	p.speed = 45.0
+	p.throttle = 1.0
+	f.bot = {"pitch": 0.0}
+	await wait(0.2)
+	var foes: int = f.enemies.size()
+	f.drop_nuke()
+	check("nuke leaves the plane", f.nukes == 0 and foes == 2)
+	for i in 250:
+		await wait(0.1)
+		if f.enemies.is_empty():
+			break
+	await shot("53_nuke_front")
+	check("nuke clears the sky", f.kills == 2 and f.sortie == 1, "kills %d" % f.kills)
+	await wait(1.0)
+	check("you can outrun it", not f.dead and not p.falling, "hp %.0f" % p.hp)
+	p.repair()
+	f.nukes = 1
+	p.position = Vector3(0, 90, 300)
+	f.drop_nuke()
+	p.speed = 0.0
+	f.bot = {"pitch": 1.0, "lever": -1.0}
+	for i in 60:
+		await wait(0.1)
+		p.speed = minf(p.speed, 6.0)
+		p.position.y = maxf(p.position.y, 60.0)
+		if p.falling:
+			break
+	check("hang around and it gets you", p.falling)
+
 func _test_help() -> void:
 	main.toggle_help()
 	await shot("40_help_car")
@@ -252,10 +377,23 @@ func _test_foot() -> void:
 	await wait(0.4)
 	check("gets out beside the car", main.walker.is_on_floor() and not main.car.driven, str(main.walker.global_position))
 	main.walker.bot = {"go": 1.0}
-	await wait(2.0)
+	await wait(1.0)
+	check("strolls at the crowd's pace", absf(main.walker.velocity.length() - 1.7) < 0.2 and not main.walker.wild(), "%.1f m/s" % main.walker.velocity.length())
+	await wait(2.5)
 	await shot("11_on_foot")
 	check("walks to the plane", main.walker.global_position.distance_to(main.PLANE_AT) < 5.5, str(main.walker.global_position))
 	main.walker.bot = {}
+	# a car comes at us: hands off the keys, we should bolt like a pedestrian
+	var stood: Vector3 = main.walker.global_position
+	main.walker.alarm(stood + Vector3(0, 0, -10), Vector3(0, 0, -20), false)
+	check("ignores a car driving away", main.walker.panic == 0.0)
+	main.walker.alarm(stood + Vector3(0, 0, -10), Vector3(0, 0, 20), false)
+	await wait(1.0)
+	await shot("12_panic")
+	check("panics and runs from a car", main.walker.panic > 0.0 and main.walker.wild() and main.walker.global_position.z > stood.z + 2.0 and main.walker.parts.arm_l.rotation.x > 1.5, "ran %.1f m" % (main.walker.global_position.z - stood.z))
+	await wait(4.0)
+	check("calms down", main.walker.panic == 0.0 and not main.walker.wild())
+	check("dressed like a pedestrian", main.walker.look.shirt in main.walker.Npc.CLOTHES)
 	main.score.coins = 5
 	main.enter_front()
 	await wait(1.0)
@@ -398,6 +536,45 @@ func _test_auto() -> void:
 	await wait(0.1)
 	check("the stick overrides it", f.player.roll == 1.0 and had != 1.0)
 	f.bot = {}
+
+## Down the runway from the south, then from the north.
+func _test_land() -> void:
+	var f: Node3D = await _go_front()
+	var p: Node3D = f.player
+	for from: float in [1.0, -1.0]:
+		var label := "south" if from > 0.0 else "north"
+		p.landed = false
+		f.airborne = true
+		f.going_home = true
+		f._final_leg = false
+		p.repair()
+		p.position = Vector3(150, 220, f.HOME.z + from * 750.0)
+		p.basis = Basis.looking_at(Vector3(0, 0, -from))
+		p.speed = 40.0
+		p.throttle = 1.0
+		f.autopilot = true
+		var t := 0.0
+		while t < 120.0 and f.airborne and not f.dead:
+			await wait(0.25)
+			t += 0.25
+		var heading: float = -p.basis.z.z * -from
+		check("lands from the %s" % label, not f.dead and p.landed and not f.airborne and heading > 0.95, "%.0fs, stopped at %s" % [t, p.position])
+		f.autopilot = false
+		# by hand: long and fast, so it rolls right past the far end of the strip
+		p.landed = false
+		f.airborne = true
+		f.going_home = true
+		p.position = Vector3(6, f.ground(6, f.HOME.z - from * 200.0) + 4.0, f.HOME.z - from * 200.0)
+		p.basis = Basis.looking_at(Vector3(0, -0.06, -from).normalized())
+		p.speed = 34.0
+		p.throttle = 0.0
+		f.bot = {"pitch": 0.0, "lever": -1.0}
+		t = 0.0
+		while t < 25.0 and f.airborne and not f.dead:
+			await wait(0.25)
+			t += 0.25
+		check("long landing from the %s still counts" % label, not f.dead and not f.airborne, "stopped at %s" % p.position)
+		f.bot = {}
 
 func _test_combat() -> void:
 	var f: Node3D = await _go_front()

@@ -28,14 +28,15 @@ On Linux with ufw, hosting asks for your password once, opens UDP port 24817 to 
 | W S, A D, Q E in the air | flip, spin, roll |
 | E / F / H / R | get out / hop / honk / reset |
 | P / 1-6 | free play (maxed car, endless boost, no penalties) / jump to a spot |
-| N / M | multiplayer / infinite money |
+| B | nuke |
+| N / M | multiplayer (works anywhere) / infinite money |
 
 | Plane | |
 |---|---|
 | Shift / Ctrl | throttle |
 | S W, A D, Q E | pitch, roll, rudder |
 | Space / R / V | guns / clear a jam / cockpit |
-| T / G | aimbot / autopilot |
+| T / G / B | aimbot / autopilot / nuke (one per flight, land for another) |
 
 Press **F1** in the game for a drawn keyboard with every control. When your friend gets out of their car, walk up to it and press **E** to steal it.
 

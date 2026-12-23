@@ -403,6 +403,8 @@ func set_paint(id: int) -> void:
 ## Recomputes stats and bolts visible parts on for whatever has been bought.
 func apply_levels() -> void:
 	stats = Up.stats(levels)
+	if _wheels.is_empty():
+		return      # not built yet; _ready calls this again
 	if _mods:
 		_mods.queue_free()
 	_mods = Node3D.new()

@@ -16,15 +16,15 @@ const MENU := Color("9a8cff")
 const CAR := {
 	"W": ["gas", DRIVE, "nose down"], "S": ["brake", DRIVE, "nose up"], "A": ["left", DRIVE, "spin"], "D": ["right", DRIVE, "spin"],
 	"Q": ["", TRICK, "roll left"], "E": ["get out", ACTION, "roll right"], "SPACE": ["handbrake / drift", DRIVE], "SHIFT": ["boost", DRIVE],
-	"F": ["hop", ACTION], "H": ["honk", ACTION], "R": ["reset car", ACTION], "P": ["free play", MENU], "N": ["2 players", MENU], "M": ["inf. money", MENU],
+	"F": ["hop", ACTION], "H": ["honk", ACTION], "B": ["NUKE", TRICK], "R": ["reset car", ACTION], "P": ["free play", MENU], "N": ["2 players", MENU], "M": ["inf. money", MENU],
 	"ESC": ["pause", MENU], "F1": ["this", MENU], "1": ["strip*", MENU], "2": ["loop*", MENU], "3": ["ramp*", MENU], "4": ["roof*", MENU], "5": ["plane*", MENU], "6": ["city*", MENU]}
 const FOOT := {
 	"W": ["walk", DRIVE], "S": ["back", DRIVE], "A": ["turn", DRIVE], "D": ["turn", DRIVE], "SHIFT": ["run", DRIVE], "SPACE": ["jump", DRIVE],
-	"E": ["get in/steal", ACTION], "ESC": ["pause", MENU], "F1": ["this", MENU]}
+	"E": ["get in/steal", ACTION], "B": ["NUKE", TRICK], "N": ["2 players", MENU], "ESC": ["pause", MENU], "F1": ["this", MENU]}
 const PLANE := {
 	"W": ["nose down", DRIVE], "S": ["pull up", DRIVE], "A": ["roll left", DRIVE], "D": ["roll right", DRIVE], "Q": ["rudder L", DRIVE], "E": ["rudder R", DRIVE, "climb out"],
 	"SHIFT": ["throttle +", DRIVE], "CTRL": ["throttle -", DRIVE], "SPACE": ["fire guns  (short bursts!)", ACTION], "R": ["clear jam", ACTION], "V": ["cockpit", ACTION],
-	"T": ["AIMBOT", TRICK], "G": ["AUTOPILOT", TRICK], "ESC": ["pause", MENU], "F1": ["this", MENU]}
+	"T": ["AIMBOT", TRICK], "G": ["AUTOPILOT", TRICK], "B": ["NUKE", TRICK], "N": ["2 players", MENU], "ESC": ["pause", MENU], "F1": ["this", MENU]}
 
 func _ready() -> void:
 	layer = 30
