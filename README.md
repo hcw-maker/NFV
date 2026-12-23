@@ -1,0 +1,40 @@
+# Need For Velocity
+
+An arcade stunt driver set in neon Solara Bay, with an old biplane on the beach that takes you somewhere much worse. Made with Godot 4.7; every model, texture and sound is generated in code.
+
+| Solara Bay | 1917 |
+|---|---|
+| ![Miami](docs/miami.jpg) | ![1917](docs/1917.jpg) |
+
+## Play
+
+Linux (x86_64): `./play.sh`. The first run downloads a portable Godot into the project folder.
+
+Windows / macOS: install [Godot 4.7.2](https://godotengine.org/download/archive/) and open `project.godot`, then press F5. (Only tested on Linux so far.)
+
+## Two players over wifi
+
+1. Both players start the game on the same network and press **N**.
+2. One picks **HOST A GAME**. The other clicks the game when it appears, or types the host's address.
+3. Press **N** again to start a **Stunt Duel** (best score in 3 minutes) or a **1917 Dogfight** (first to 5).
+
+If it will not connect, allow UDP ports 24817 and 24818 through the host's firewall. Guest wifi networks often block players from seeing each other. Pedestrians are not shared: each player has their own.
+
+## Controls
+
+| Car | |
+|---|---|
+| WASD / Space / Shift | drive / drift / boost |
+| W S, A D, Q E in the air | flip, spin, roll |
+| E / F / H / R | get out / hop / honk / reset |
+| N / M | multiplayer / infinite money |
+
+| Plane | |
+|---|---|
+| Shift / Ctrl | throttle |
+| S W, A D, Q E | pitch, roll, rudder |
+| Space / R / V | guns / clear a jam / cockpit |
+
+## Tests
+
+`./test.sh` drives scripted stunts, flights and a real two-process network match, all in parallel.
