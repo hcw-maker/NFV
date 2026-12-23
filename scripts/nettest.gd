@@ -45,7 +45,8 @@ func _run() -> void:
 		check("finds the host on the network", await until(func() -> bool: return not net.found.is_empty()), str(net.found))
 		await rest(0.2)
 		await shot("30_menu")
-		net.join("127.0.0.1")
+		# join whatever discovery found, so this also works across two real machines
+		net.join(net.found.keys()[0] if not net.found.is_empty() else "127.0.0.1")
 	check("connects", await until(func() -> bool: return net.connected), net.status)
 	if net.menu:
 		net.toggle_menu()
