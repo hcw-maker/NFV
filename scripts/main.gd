@@ -12,6 +12,7 @@ const Walker = preload("res://scripts/walker.gd")
 const Biplane = preload("res://scripts/biplane.gd")
 const Front = preload("res://scripts/front.gd")
 const Net = preload("res://scripts/net.gd")
+const HelpDiagram = preload("res://scripts/help_diagram.gd")
 const PLANE_AT := Vector3(112, 1.55, 170)
 var garage: Node3D
 var game: Node3D
@@ -20,6 +21,12 @@ var old_plane: Node3D
 var front: Node3D
 var net: Node
 var _card_up := false
+var help: CanvasLayer
+var borrowed := false      # driving the stolen car
+var _own_levels := {}      # the real upgrades, kept safe while free play maxes the car
+const SPOTS: Array[Array] = [
+	[Vector3(64, 0.7, 180), 0.0], [Vector3(54.5, 0.7, 40), 0.0], [Vector3(-50, 0.7, 304), 0.0],
+	[Vector3(-60, 0.7, 40), 0.0], [Vector3(112, 0.7, 186), 0.0], [Vector3(-180, 0.7, 60), 0.0]]
 var car: RigidBody3D
 var crowd: Node3D
 var score: Node
@@ -91,7 +98,7 @@ func save_game() -> void:
 	if f == null:
 		push_warning("Could not save: %s" % error_string(FileAccess.get_open_error()))
 		return
-	f.store_string(JSON.stringify({"coins": score.coins, "total": score.total, "levels": car.levels, "infinite": score.infinite}))
+	f.store_string(JSON.stringify({"coins": score.coins, "total": score.total, "levels": _own_levels if car.free_play or borrowed else car.levels, "infinite": score.infinite}))
 	f.close()
 	DirAccess.rename_absolute(tmp, save_path)
 
@@ -111,6 +118,14 @@ func load_game() -> void:
 	car.apply_levels()
 
 func _process(_dt: float) -> void:
+	hud.on_foot = walker != null
+	if help:
+		if Input.is_action_just_pressed("toggle_help") or Input.is_action_just_pressed("pause"):
+			toggle_help()
+		return
+	if Input.is_action_just_pressed("toggle_help") and not get_tree().paused and not net.menu and not garage.is_open:
+		toggle_help()
+		return
 	if front:
 		if Input.is_action_just_pressed("pause"):
 			if front.dead and front.can_leave():
@@ -132,6 +147,12 @@ func _process(_dt: float) -> void:
 		net.toggle_menu()
 		return
 	_on_foot()
+	if Input.is_action_just_pressed("free_play") and net.duel == net.NONE and not garage.is_open and not get_tree().paused:
+		net.free_play(not car.free_play)
+	if car.free_play and car.driven and not garage.is_open and not get_tree().paused:
+		for i in SPOTS.size():
+			if Input.is_action_just_pressed("spot_%d" % (i + 1)):
+				go_to_spot(i)
 	if Input.is_action_just_pressed("money"):
 		toggle_money()
 	if Input.is_action_just_pressed("pause") and garage.is_open:
@@ -190,15 +211,94 @@ func _on_foot() -> void:
 				get_out()
 		return
 	if walker.global_position.y < -1.6:
+		walker.stand()
 		walker.global_position = car.global_transform * Vector3(-2.2, 0.5, 0)
+	if walker.down:
+		return
 	if walker.global_position.distance_to(PLANE_AT) < 5.5:
 		hud.prompt.text = "E  climb into the biplane"
 		if pressed:
 			enter_front()
+	elif net.can_steal() and walker.global_position.distance_to(net.rival_car.global_position) < minf(4.0, walker.global_position.distance_to(car.global_position)):
+		hud.prompt.text = "E  steal %s's car" % net.rival_name
+		if pressed:
+			net.steal()
 	elif walker.global_position.distance_to(car.global_position) < 4.0:
 		hud.prompt.text = "E  get back in the car"
 		if pressed:
 			get_in()
+
+func set_free_play(on: bool) -> void:
+	if on == car.free_play:
+		return
+	if garage.is_open:
+		garage.close()
+	if on:
+		if not borrowed:
+			_own_levels = car.levels.duplicate()
+		for k in Up.ORDER:
+			car.levels[k] = Up.MAX_LEVEL
+	else:
+		car.levels = _own_levels.duplicate()
+		_set_borrowed(false)
+		car.set_paint(net.my_paint())
+	car.free_play = on
+	car.apply_levels()
+	net.share_levels()
+	hud._flash("FREE PLAY " + ("ON" if on else "OFF"), Color("3dffa8"))
+
+func _set_borrowed(on: bool) -> void:
+	borrowed = on
+	garage.borrowed = on
+
+## Both cars change hands at once: you get theirs where it stands, they get yours.
+func swap_cars(theirs: RigidBody3D) -> void:
+	var here := car.global_transform
+	var there := theirs.global_transform
+	if not borrowed and not car.free_play:
+		_own_levels = car.levels.duplicate()
+	var got: Dictionary = theirs.levels.duplicate()
+	theirs.levels = car.levels.duplicate()
+	car.levels = got
+	var p: int = theirs.paint_id
+	theirs.set_paint(car.paint_id)
+	car.set_paint(p)
+	_set_borrowed(p != net.my_paint())
+	if not borrowed and not car.free_play:
+		car.levels = _own_levels.duplicate()    # stole it back
+	car.apply_levels()
+	theirs.apply_levels()
+	car.teleport(there.translated(Vector3.UP * 0.15))
+	theirs.global_transform = here
+	theirs.reset_physics_interpolation()
+
+## Everyone gets their own car back (duel starting, or the other player left).
+func return_own_car() -> void:
+	if borrowed:
+		if not car.free_play:
+			car.levels = _own_levels.duplicate()
+		_set_borrowed(false)
+		car.apply_levels()
+	car.set_paint(net.my_paint())
+
+func toggle_help() -> void:
+	if help:
+		help.queue_free()
+		help = null
+		if not _card_up:
+			get_tree().paused = false
+		return
+	help = HelpDiagram.new()
+	help.plane = front != null
+	help.on_foot = walker != null
+	add_child(help)
+	get_tree().paused = not net.connected
+
+func go_to_spot(i: int) -> void:
+	# player 2 lands beside player 1, not inside them
+	var side := 4.0 if net.connected and not net.hosting else 0.0
+	car.teleport(Transform3D(Basis(Vector3.UP, SPOTS[i][1]), SPOTS[i][0] + Vector3(side, 0, 0)))
+	cam.snap()
 
 func toggle_money() -> void:
 	score.infinite = not score.infinite
@@ -224,6 +324,7 @@ func get_out() -> void:
 	game.add_child(walker)
 
 func get_in() -> void:
+	walker.stand()
 	walker.queue_free()
 	walker = null
 	car.driven = true
@@ -231,6 +332,9 @@ func get_in() -> void:
 	cam.set_process(true)
 
 func enter_front(versus := false) -> void:
+	if walker:
+		walker.stand()
+	net.clear_ragdoll()
 	save_game()
 	for r in crowd.ragdolls:
 		if is_instance_valid(r):
@@ -262,13 +366,15 @@ func _inputs() -> void:
 	var keys := {
 		"accelerate": [KEY_W, KEY_UP], "brake": [KEY_S, KEY_DOWN], "steer_left": [KEY_A, KEY_LEFT], "steer_right": [KEY_D, KEY_RIGHT],
 		"handbrake": [KEY_SPACE], "boost": [KEY_SHIFT], "roll_left": [KEY_Q], "roll_right": [KEY_E],
-		"reset_car": [KEY_R], "honk": [KEY_H], "hop": [KEY_F], "interact": [KEY_E], "throttle_down": [KEY_CTRL], "cockpit": [KEY_V], "money": [KEY_M], "multiplayer": [KEY_N], "pause": [KEY_ESCAPE], "toggle_help": [KEY_F1]}
+		"reset_car": [KEY_R], "honk": [KEY_H], "hop": [KEY_F], "interact": [KEY_E], "throttle_down": [KEY_CTRL], "cockpit": [KEY_V], "aimbot": [KEY_T], "autopilot": [KEY_G], "money": [KEY_M], "multiplayer": [KEY_N], "free_play": [KEY_P], "pause": [KEY_ESCAPE], "toggle_help": [KEY_F1]}
 	var pads := {"handbrake": JOY_BUTTON_X, "boost": JOY_BUTTON_A, "roll_left": JOY_BUTTON_LEFT_SHOULDER, "roll_right": JOY_BUTTON_RIGHT_SHOULDER, "reset_car": JOY_BUTTON_Y, "honk": JOY_BUTTON_B, "hop": JOY_BUTTON_DPAD_UP, "interact": JOY_BUTTON_DPAD_DOWN, "throttle_down": JOY_BUTTON_DPAD_LEFT, "cockpit": JOY_BUTTON_RIGHT_STICK, "pause": JOY_BUTTON_START}
 	var axes := {"accelerate": [JOY_AXIS_TRIGGER_RIGHT, 1.0], "brake": [JOY_AXIS_TRIGGER_LEFT, 1.0], "steer_left": [JOY_AXIS_LEFT_X, -1.0], "steer_right": [JOY_AXIS_LEFT_X, 1.0]}
 	for nav: Array in [["ui_up", KEY_W], ["ui_down", KEY_S]]:
 		var ev := InputEventKey.new()
 		ev.physical_keycode = nav[1]
 		InputMap.action_add_event(nav[0], ev)
+	for i in 6:
+		keys["spot_%d" % (i + 1)] = [KEY_1 + i]
 	for a: String in keys:
 		InputMap.add_action(a, 0.2)
 		for k: Key in keys[a]:

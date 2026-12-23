@@ -50,6 +50,12 @@ var airborne := false
 var going_home := false
 var cockpit := false
 var bot := {}
+const AIM_CONE := 0.6      # radians off the nose the aimbot will still hit
+var aimbot := false
+var autopilot := false
+var _final_leg := false
+var _cooling := false
+var _hammer_t := 0.0
 var _tracers: MultiMesh
 var _noise := FastNoiseLite.new()
 var _fire_t := 0.0
@@ -140,7 +146,7 @@ func _ready() -> void:
 		hud.card("%s\nagainst\n%s" % [net.my_name, net.rival_name], 0.8)
 	else:
 		hud.card("THE WESTERN FRONT\nNOVEMBER 1917\n\nThe average new pilot lasts eleven days.\n\n%s\naged %d, of %s" % [pilot.name, pilot.age, pilot.home], 3.6)
-	hud.note("SHIFT throttle up   CTRL throttle down\nS pull up   W nose down   A/D roll   Q/E rudder\nSPACE guns   V cockpit view\nR hammer the breech when the guns jam", 14.0)
+	hud.note("SHIFT throttle up   CTRL throttle down\nS pull up   W nose down   A/D roll   Q/E rudder\nSPACE guns   F1 all controls\nG autopilot   T aimbot   R clear a jam", 14.0)
 
 func _new_pilot() -> void:
 	pilot = {"name": "2nd Lt. %s %s" % [FIRST.pick_random(), LAST.pick_random()], "age": randi_range(18, 23), "home": HOMES.pick_random()}
@@ -284,6 +290,10 @@ func _fly_player(dt: float) -> void:
 		lever = bot.get("lever", 0.0)
 		trigger = bot.get("fire", false)
 	p.throttle = clampf(p.throttle + lever * dt * 0.8, 0.0, 1.0)
+	# a hand on the stick always beats the autopilot
+	if autopilot and absf(p.pitch) + absf(p.roll) + absf(p.yaw) + absf(lever) < 0.2:
+		var wants_guns := _autopilot(dt)
+		trigger = trigger or wants_guns
 	p.step(dt, ground(p.position.x, p.position.z))
 	if p.position.y > 900.0:
 		p.position.y = 900.0
@@ -400,6 +410,12 @@ func can_leave() -> bool:
 	return (dead and _dead_t > 2.6) or (player.landed and player.speed < 2.0 and _at_home())
 
 func _process(dt: float) -> void:
+	if Input.is_action_just_pressed("aimbot"):
+		aimbot = not aimbot
+		hud.note("AIMBOT " + ("ON" if aimbot else "OFF"), 2.0)
+	if Input.is_action_just_pressed("autopilot"):
+		autopilot = not autopilot
+		hud.note("AUTOPILOT " + ("ON. Touch the stick to take over." if autopilot else "OFF"), 2.5)
 	if Input.is_action_just_pressed("cockpit"):
 		cockpit = not cockpit
 	if dead and Input.is_action_just_pressed("ui_accept"):
@@ -438,6 +454,105 @@ func _place_camera(dt: float) -> void:
 		cam.look_at(aim, _cam_up)
 	cam.fov = lerpf(cam.fov, 64.0 + player.speed * 0.17, clampf(dt * 3.0, 0.0, 1.0))
 
+## Banks and pulls a machine toward `goal`; returns how far off the nose it is.
+func steer(e: Plane3, goal: Vector3) -> float:
+	var l: Vector3 = e.basis.inverse() * goal.normalized()
+	var off := acos(clampf(-l.z, -1.0, 1.0))
+	if off > 0.16:
+		var err := atan2(l.x, l.y)
+		e.roll = clampf(err * 1.4, -1.0, 1.0)
+		e.pitch = clampf(off * 1.6, 0.0, 1.0) * clampf(cos(err) + 0.15, 0.0, 1.0)
+	else:
+		e.pitch = clampf(l.y * 6.0, -1.0, 1.0)
+		e.roll = clampf(l.x * 4.0 + e.basis.x.y * 0.6, -1.0, 1.0)
+	e.yaw = clampf(l.x * 3.0, -1.0, 1.0)
+	return off
+
+# --- autopilot ---------------------------------------------------------------
+
+func _wants_home() -> bool:
+	var p := player
+	if versus:
+		return false
+	return going_home or p.hp < 35.0 or p.wounds > 0 or p.leak > 0.0 or p.engine < 0.45 or p.ammo <= 0
+
+## Takes off, hunts, comes home and lands. Returns true when it wants the guns.
+func _autopilot(dt: float) -> bool:
+	var p := player
+	p.yaw = 0.0
+	if p.jam_left > 0:
+		_hammer_t -= dt
+		if _hammer_t <= 0.0:
+			_hammer_t = 0.2
+			p.jam_left -= 1
+	if p.landed:
+		p.roll = 0.0
+		# finished for good: stay parked. Otherwise roll until airborne.
+		var resting := airborne or (going_home and sortie >= SORTIES.size())
+		p.throttle = 0.0 if resting else 1.0
+		p.pitch = 0.45 if p.speed > 28.0 and not resting else 0.0
+		_final_leg = false
+		return false
+	var above := altitude()
+	if _wants_home():
+		_fly_home(above)
+		return false
+	_final_leg = false
+	p.throttle = 1.0
+	var best: Node3D = null
+	for t in targets():
+		if best == null or t.position.distance_to(p.position) < best.position.distance_to(p.position):
+			best = t
+	var goal := Vector3(0, 220, 0) - p.position
+	var dist := INF
+	if best:
+		var tv: Vector3 = best.velocity if "velocity" in best else Vector3.ZERO
+		dist = best.position.distance_to(p.position)
+		goal = best.position + tv * dist / 360.0 - p.position
+		if dist < (75.0 if best in balloons else 38.0):
+			goal = p.basis.x * 60.0 - p.basis.z * 40.0 + Vector3.UP * 35.0
+	if above < 60.0:
+		goal = Vector3(-p.basis.z.x, 0, -p.basis.z.z).normalized() * 40.0 + Vector3.UP * 35.0
+	elif p.speed < 27.0:
+		goal.y = minf(goal.y, -10.0)
+	var off := steer(p, goal)
+	if p.heat > 0.75:
+		_cooling = true
+	elif p.heat < 0.3:
+		_cooling = false
+	return best != null and not _cooling and dist < 300.0 and off < (AIM_CONE if aimbot else 0.09)
+
+## Out past the end of the strip, turn in, slide down the centreline.
+func _fly_home(above: float) -> void:
+	var p := player
+	var start := Vector3(0, 0, HOME.z + 850.0)
+	start.y = ground(start.x, start.z) + 120.0
+	if not _final_leg:
+		var out := Vector2(p.position.x - start.x, p.position.z - start.z).length()
+		_final_leg = out < 140.0
+		var goal := start - p.position
+		if above < 60.0:
+			goal = goal.normalized() * 40.0 + Vector3.UP * 30.0
+		steer(p, goal)
+		p.throttle = 1.0
+		return
+	var down := HOME.z + 170.0
+	if p.position.z < HOME.z - 60.0:
+		_final_leg = false      # too long: go round again
+		return
+	var ahead := p.position.z - 95.0
+	var height := clampf((ahead - down) * 0.13, 0.0, 95.0)
+	var floor_y := ground(0.0, ahead)
+	if above < 9.0:
+		# flare: hold it off and let it settle
+		var tilt: float = -p.basis.z.y
+		p.pitch = clampf((-0.035 - tilt) * 5.0, -0.5, 0.5)
+		p.roll = clampf(p.basis.x.y * 2.0, -1.0, 1.0)
+		p.throttle = 0.12
+		return
+	steer(p, Vector3(-p.position.x, floor_y + height - p.position.y, -95.0))
+	p.throttle = clampf((32.0 - p.speed) * 0.25 + 0.35, 0.0, 1.0)
+
 # --- fighting ----------------------------------------------------------------
 
 func _think(e: Plane3, dt: float) -> void:
@@ -459,16 +574,7 @@ func _think(e: Plane3, dt: float) -> void:
 		goal = Vector3(-e.basis.z.x, 0, -e.basis.z.z).normalized() * 40.0 + Vector3.UP * 45.0
 	elif e.speed < 27.0:
 		goal.y = minf(goal.y, -10.0)
-	var l: Vector3 = e.basis.inverse() * goal.normalized()
-	var off := acos(clampf(-l.z, -1.0, 1.0))
-	if off > 0.16:
-		var err := atan2(l.x, l.y)
-		e.roll = clampf(err * 1.4, -1.0, 1.0)
-		e.pitch = clampf(off * 1.6, 0.0, 1.0) * clampf(cos(err) + 0.15, 0.0, 1.0)
-	else:
-		e.pitch = clampf(l.y * 6.0, -1.0, 1.0)
-		e.roll = clampf(l.x * 4.0 + e.basis.x.y * 0.6, -1.0, 1.0)
-	e.yaw = clampf(l.x * 3.0, -1.0, 1.0)
+	var off := steer(e, goal)
 	e.throttle = 1.0 if e.ace else 0.86
 	var burst: float = e.get_meta("burst") - dt
 	if burst < -0.7:
@@ -484,9 +590,33 @@ func _think(e: Plane3, dt: float) -> void:
 			sfx.play("gun", 90.0 + dist)
 		e.set_meta("tick", tick)
 
+## Closest thing to the nose, inside the cone and in range.
+func aim_target() -> Node3D:
+	var best: Node3D = null
+	var best_off := AIM_CONE
+	for t in targets():
+		var to := t.position - player.position
+		var off := to.angle_to(-player.basis.z)
+		if to.length() < 420.0 and off < best_off:
+			best = t
+			best_off = off
+	return best
+
+func _lead(t: Node3D) -> Vector3:
+	var tv: Vector3 = t.velocity if "velocity" in t else Vector3.ZERO
+	var from := player.muzzle()
+	var at := t.position
+	for i in 3:
+		at = t.position + tv * at.distance_to(from) / 360.0
+	return (at - from).normalized()
+
 func _shoot(from: Plane3, spread: float) -> void:
 	var dir: Vector3 = -from.global_basis.z
-	if from == player:
+	var locked := aim_target() if from == player and aimbot else null
+	if locked:
+		dir = _lead(locked)
+		spread = 0.002
+	elif from == player:
 		# slight help: rounds bend toward a target already inside the ring sight
 		for t in targets():
 			var to: Vector3 = t.position - from.position

@@ -128,6 +128,9 @@ func _buy(k: String) -> void:
 	if garage.buy(k):
 		_msg.text = "%s upgraded!" % Up.INFO[k][0]
 		_msg.add_theme_color_override("font_color", Color("3dffa8"))
+	elif garage.borrowed:
+		_msg.text = "This is a stolen car. Bring your own."
+		_msg.add_theme_color_override("font_color", Color("ff6b7d"))
 	elif price < 0:
 		_msg.text = "%s is already maxed out" % Up.INFO[k][0]
 	else:

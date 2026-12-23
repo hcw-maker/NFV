@@ -1,8 +1,11 @@
 #!/bin/bash
 # Runs the scripted stunt tests, one Godot process per group, in parallel.
 cd "$(dirname "$0")"
+if timeout 30 .tools/godot/godot --headless --path . --quit-after 3 2>&1 | grep -A2 'SCRIPT ERROR'; then
+  echo "FAIL the game does not load, skipping the tests"; exit 1
+fi
 out=$(mktemp -d); pids=()
-for g in drive loops jumps crowd beach garage maxed foot flight combat; do
+for g in drive loops jumps crowd beach garage maxed foot free help flight combat auto; do
   timeout 90 .tools/godot/godot --headless --path . --fixed-fps 120 -- --autotest --only=$g "$@" >"$out/$g" 2>&1 & pids+=($!)
 done
 # two real copies talking over localhost, in real time

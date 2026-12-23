@@ -2,6 +2,11 @@ extends CharacterBody3D
 ## The driver on foot. W/S walk, A/D turn, Shift run, Space jump.
 
 const Npc = preload("res://scripts/npc.gd")
+const Ragdoll = preload("res://scripts/ragdoll.gd")
+const LOOK := {"skin": Color("c98d62"), "shirt": Color("ff2fa0"), "pants": Color("1d1836"), "hair": Color("2a1a14")}
+var down := false        # flattened by a car
+var body: Node3D
+var _down_t := 0.0
 var cam: Camera3D
 var parts := {}
 var bot := {}
@@ -17,9 +22,52 @@ func _ready() -> void:
 	cs.shape = c
 	cs.position.y = 0.92
 	add_child(cs)
-	parts = Npc.build_parts(self, {"skin": Color("c98d62"), "shirt": Color("ff2fa0"), "pants": Color("1d1836"), "hair": Color("2a1a14")})
+	parts = Npc.build_parts(self, LOOK)
+
+func knock(car_vel: Vector3) -> void:
+	if down:
+		return
+	down = true
+	_down_t = 0.0
+	body = Ragdoll.new()
+	get_parent().add_child(body)
+	body.setup(global_transform.orthonormalized(), parts, LOOK, car_vel)
+	collision_layer = 0
+	_show(false)
+
+func stand() -> void:
+	if not down:
+		return
+	down = false
+	if is_instance_valid(body):
+		body.queue_free()
+	body = null
+	velocity = Vector3.ZERO
+	collision_layer = 8
+	_show(true)
+	reset_physics_interpolation()
+
+func torso_velocity() -> Vector3:
+	return body.bodies.torso.linear_velocity if down and is_instance_valid(body) else velocity
+
+func _show(on: bool) -> void:
+	for p: Node3D in parts.values():
+		p.visible = on
+
+func _lie(dt: float) -> void:
+	_down_t += dt
+	if not is_instance_valid(body):
+		stand()
+		return
+	var torso: RigidBody3D = body.bodies.torso
+	global_position = torso.global_position + Vector3.DOWN * 0.15
+	if _down_t > 7.0 or (_down_t > 2.2 and torso.linear_velocity.length() < 0.8):
+		stand()
 
 func _physics_process(dt: float) -> void:
+	if down:
+		_lie(dt)
+		return
 	var turn := Input.get_axis("steer_right", "steer_left")
 	var go := Input.get_axis("brake", "accelerate")
 	if not bot.is_empty():

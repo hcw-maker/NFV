@@ -12,7 +12,10 @@ var _help: Label
 var garage: Node3D
 var cam: Camera3D
 var _marker: Label
+var _car_marker: Label
+var on_foot := false
 var prompt: Label
+var _free: Label
 
 func _ready() -> void:
 	_total = _label(34, Color("ffffff"), Control.PRESET_TOP_LEFT, Vector2(40, 28))
@@ -29,9 +32,12 @@ func _ready() -> void:
 	add_child(_feed)
 	_feed.set_anchors_and_offsets_preset(Control.PRESET_CENTER_LEFT)
 	_feed.position = Vector2(40, 330)
-	_help = _label(20, Color(1, 1, 1, 0.85), Control.PRESET_BOTTOM_LEFT, Vector2(40, -170))
-	_help.text = "WASD drive   SPACE handbrake/drift   SHIFT boost\nIN THE AIR:  W/S flip   A/D spin   Q/E roll\nE get out   F hop (needs Hop Jets)   H honk   R reset   N multiplayer   M infinite money   F1 hide help   ESC pause"
+	_help = _label(20, Color(1, 1, 1, 0.85), Control.PRESET_BOTTOM_LEFT, Vector2(40, -100))
+	_help.text = "F1  controls\nE  get out     P  free play     N  2 players"
+	_free = _label(22, Color("3dffa8"), Control.PRESET_TOP_LEFT, Vector2(40, 122))
+	_free.text = "FREE PLAY\n1 Ocean Strip   2 Loop   3 Mega Ramp\n4 Rooftop Jump   5 Beach Plane   6 Downtown"
 	prompt = _label(30, Color("ffffff"), Control.PRESET_CENTER_BOTTOM, Vector2(-400, -250), 800)
+	_car_marker = _label(22, Color("ffd45e"), Control.PRESET_TOP_LEFT, Vector2.ZERO)
 	_marker = _label(22, Color("8df3ff"), Control.PRESET_TOP_LEFT, Vector2.ZERO)
 	score.trick.connect(_on_trick)
 	score.banked.connect(func(p: int, c: int) -> void: _flash("BANKED %s   +%d COINS" % [_fmt(p), c], Color("3dffa8")))
@@ -99,23 +105,30 @@ func _flash(text: String, c: Color) -> void:
 	tw.tween_interval(1.4)
 	tw.tween_property(_bank, "modulate:a", 0.0, 0.5)
 
-## Keeps the garage findable: a tag over it, or pinned to the screen edge.
+## Keeps the garage findable, and your car while you are on foot.
 func _mark_garage() -> void:
-	var target := garage.global_position + Vector3.UP * 30.0
-	var dist := car.global_position.distance_to(garage.global_position)
-	_marker.visible = dist > 45.0
-	if not _marker.visible:
+	_pin(_marker, garage.global_position + Vector3.UP * 30.0, "GARAGE", 45.0)
+	if on_foot:
+		_pin(_car_marker, car.global_position + Vector3.UP * 2.0, "YOUR CAR", 5.0)
+	else:
+		_car_marker.visible = false
+
+## A tag over a place, or pinned to the screen edge when it is out of view.
+func _pin(tag: Label, target: Vector3, text: String, hide_within: float) -> void:
+	var here: Vector3 = cam.global_position if on_foot else car.global_position
+	var dist := Vector2(here.x - target.x, here.z - target.z).length()
+	tag.visible = dist > hide_within
+	if not tag.visible:
 		return
-	_marker.text = "GARAGE %dm" % int(dist)
+	tag.text = "%s %dm" % [text, int(dist)]
 	var view := get_viewport().get_visible_rect().size
 	var p := cam.unproject_position(target)
 	if cam.is_position_behind(target):
 		p = Vector2(0.0 if cam.to_local(target).x < 0.0 else view.x, view.y * 0.45)
-	_marker.position = Vector2(clampf(p.x - _marker.size.x * 0.5, 20.0, view.x - _marker.size.x - 20.0), clampf(p.y, 200.0, view.y * 0.6))
+	tag.position = Vector2(clampf(p.x - tag.size.x * 0.5, 20.0, view.x - tag.size.x - 20.0), clampf(p.y, 200.0, view.y * 0.6))
 
 func _process(_dt: float) -> void:
-	if Input.is_action_just_pressed("toggle_help"):
-		_help.visible = not _help.visible
+	_free.visible = car.free_play
 	_mark_garage()
 	_speed.text = "%d km/h" % int(car.linear_velocity.length() * 3.6)
 	_total.text = "SCORE %s\nCOINS %s" % [_fmt(score.total), "INFINITE" if score.infinite else _fmt(score.coins)]

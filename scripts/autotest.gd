@@ -44,7 +44,7 @@ func _run() -> void:
 		if a.begins_with("--only="):
 			only = a.trim_prefix("--only=")
 	await wait(1.0)
-	for g: String in ["drive", "loops", "jumps", "crowd", "beach", "garage", "maxed", "foot", "flight", "combat", "perf", "frontperf", "look"]:
+	for g: String in ["drive", "loops", "jumps", "crowd", "beach", "garage", "maxed", "foot", "help", "free", "flight", "combat", "auto", "perf", "frontperf", "look"]:
 		if only == g or (only == "" and not "perf" in g and g != "look"):
 			await call("_test_" + g)
 	if shots:
@@ -233,6 +233,18 @@ func _test_maxed() -> void:
 	await wait(0.6)
 	check("maxed car corners flat", car.global_basis.y.y > 0.9)
 
+func _test_help() -> void:
+	main.toggle_help()
+	await shot("40_help_car")
+	check("help opens and pauses", main.help != null and get_tree().paused)
+	main.toggle_help()
+	check("help closes", main.help == null and not get_tree().paused)
+	var f: Node3D = await _go_front()
+	f.hud.card("", 0.01)
+	main.toggle_help()
+	await shot("41_help_plane")
+	main.toggle_help()
+
 func _test_foot() -> void:
 	place(Vector3(112, 0.7, 180), 0.0, 0.0, {"throttle": 0.0})
 	await wait(0.6)
@@ -256,6 +268,38 @@ func _test_foot() -> void:
 	main.car.teleport(Transform3D(Basis(), Vector3(-20, 0.7, 390)))
 	await wait(2.0)
 	check("car still drives after the war", main.car.forward_speed() > 10.0)
+	DirAccess.remove_absolute(main.save_path)
+
+func _test_free() -> void:
+	var car: RigidBody3D = main.car
+	car.levels.engine = 2
+	car.apply_levels()
+	main.net.free_play(true)
+	check("free play maxes the car", car.levels.engine == 5 and car.levels.hop == 5 and car.stats.top_speed == 51.0)
+	main.save_game()
+	place(Vector3(-20, 0.7, 390), 0.0, 30.0, {"throttle": 1.0, "boost": true})
+	await wait(6.0)
+	check("boost never runs out", car.boost > 0.99 and car.boosting)
+	main.score.combo = 500
+	main.score.bust()
+	check("wrecks cost nothing", main.score.combo == 500)
+	main.score.combo = 0
+	for i in main.SPOTS.size():
+		car.bot = {"throttle": 0.0}
+		main.go_to_spot(i)
+		await wait(0.8)
+		check("spot %d is clear" % (i + 1), car.grounded == 4 and car.global_basis.y.y > 0.99 and car.global_position.distance_to(main.SPOTS[i][0]) < 0.6, str(car.global_position))
+		if i == 2:
+			await shot("33_free")
+	# the mega ramp spot has to be a usable run-up
+	main.go_to_spot(2)
+	car.bot = {"throttle": 1.0, "boost": true}
+	await wait(3.2)
+	check("mega ramp spot launches you", car.global_position.y > 6.0 or has("AIR"), str(car.global_position))
+	main.net.free_play(false)
+	check("real car comes back", car.levels.engine == 2 and car.levels.hop == 0 and not car.free_play)
+	main.load_game()
+	check("save kept the real upgrades", car.levels.engine == 2 and car.levels.hop == 0)
 	DirAccess.remove_absolute(main.save_path)
 
 func _go_front() -> Node3D:
@@ -325,6 +369,35 @@ func _test_flight() -> void:
 	f.next_pilot()
 	await wait(0.3)
 	check("next pilot takes over", not f.dead and f.player.landed and f.player != p)
+
+## The autopilot has to fly a whole sortie by itself: take off, win, come home, land.
+func _test_auto() -> void:
+	var f: Node3D = await _go_front()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--seed="):
+			seed(int(a.trim_prefix("--seed=")))
+	f.autopilot = true
+	f.aimbot = true
+	var t := 0.0
+	var won := 0.0
+	var landed := false
+	while t < 400.0 and not landed:
+		await wait(0.25)
+		t += 0.25
+		if f.dead and f._dead_t > 2.7:
+			f.next_pilot()
+		if won == 0.0 and f.sortie == 1:
+			won = t
+			print("  sortie won at %.0fs, pilots lost %d" % [t, f.fallen.size()])
+		landed = f.sortie == 1 and not f.airborne and not f.dead
+	check("autopilot wins the sortie", f.sortie >= 1, "%.0fs, lost %d, kills %d" % [won, f.fallen.size(), f.kills])
+	check("autopilot lands at home", landed and f._at_home(), "at %.0fs, lost %d, %s" % [t, f.fallen.size(), f.player.position])
+	f.bot = {"roll": 1.0}
+	f.autopilot = true
+	var had: float = f.player.roll
+	await wait(0.1)
+	check("the stick overrides it", f.player.roll == 1.0 and had != 1.0)
+	f.bot = {}
 
 func _test_combat() -> void:
 	var f: Node3D = await _go_front()

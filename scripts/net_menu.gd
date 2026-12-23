@@ -4,6 +4,7 @@ var _status: Label
 var _list: VBoxContainer
 var _offline: VBoxContainer
 var _online: VBoxContainer
+var _free: Button
 var _shown := ""
 var _panel: PanelContainer
 
@@ -25,6 +26,10 @@ func _ready() -> void:
 	box.add_child(_text("PLAY TOGETHER", 42, Color("ff7ac4")))
 	_status = _text("", 22, Color("ffd45e"))
 	box.add_child(_status)
+	_free = _button("", func() -> void:
+		net.free_play(not net.main.car.free_play)
+		net.toggle_menu())
+	box.add_child(_free)
 	_offline = VBoxContainer.new()
 	_offline.add_theme_constant_override("separation", 12)
 	box.add_child(_offline)
@@ -89,6 +94,7 @@ func _process(_dt: float) -> void:
 func _refresh() -> void:
 	_offline.visible = not net.connected
 	_online.visible = net.connected
+	_free.text = "%s FREE PLAY%s" % ["STOP" if net.main.car.free_play else "START", "   for both of you" if net.connected else "   just drive, nothing to lose"]
 	var s: String = net.status if net.status != "" else "Both players need to be on the same wifi"
 	if net.hosting and not net.connected:
 		s += "\nYour address: " + ", ".join(local_ips())

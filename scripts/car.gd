@@ -13,6 +13,7 @@ var levels := Up.fresh()
 var stats := Up.stats(levels)
 var docked := false
 var puppet := false        # the other player's car, driven by net.gd
+var free_play := false     # free play: boost never runs out
 var driven := true         # false while the driver is out on foot
 var _hop_cool := 0.0
 var _mods: Node3D
@@ -46,6 +47,9 @@ var _flames: Array[GPUParticles3D] = []
 var _smoke: Array[GPUParticles3D] = []
 var _brake_mat: StandardMaterial3D
 var _grace := 0.5
+const PAINTS: Array[Color] = [Color("3f9c97"), Color("d8483f")]
+var paint_id := 0
+var _paint: StandardMaterial3D
 
 func _ready() -> void:
 	mass = 1200.0
@@ -122,6 +126,8 @@ func _read_input(dt: float) -> void:
 		want_boost = bot.get("boost", false)
 		handbrake = bot.get("handbrake", false)
 	steer = move_toward(steer, target, dt * (5.0 if absf(target) > 0.01 else 7.0))
+	if free_play:
+		boost = 1.0
 	boosting = want_boost and boost > 0.0
 	if boosting:
 		boost = maxf(0.0, boost - dt * stats.boost_drain)
@@ -129,8 +135,9 @@ func _read_input(dt: float) -> void:
 		boost = minf(1.0, boost + dt * 0.03)
 
 ## A bump from the other player; not a wreck.
-func shove(dv: Vector3) -> void:
+func shove(dv: Vector3, spin := Vector3.ZERO) -> void:
 	linear_velocity += dv
+	angular_velocity += spin
 	_prev_vel = linear_velocity
 	_grace = maxf(_grace, 0.15)
 
@@ -334,7 +341,9 @@ func _detect_crash(dt: float) -> void:
 # --- looks -------------------------------------------------------------------
 
 func _build_visual() -> void:
-	var paint := Kit.mat(Color("3f9c97"), 0.42, 0.25)
+	_paint = Kit.mat(PAINTS[0], 0.42, 0.25).duplicate()
+	var paint := _paint
+	set_paint(paint_id)
 	var primer := Kit.mat(Color("8d8178"), 0.9)
 	var rust := Kit.mat(Color("7a3d22"), 0.95)
 	var glass := Kit.mat(Color("0d1420"), 0.08, 0.6)
@@ -385,6 +394,11 @@ func _build_visual() -> void:
 		_flames.append(_particles(Vector3(s, 0.05, 2.25), Color("39e6ff"), 0.22, 0.25, 9.0))
 	for s: float in [-0.86, 0.86]:
 		_smoke.append(_particles(Vector3(s, -0.4, 1.4), Color(0.95, 0.8, 0.95, 0.22), 0.9, 0.9, 1.5, false))
+
+func set_paint(id: int) -> void:
+	paint_id = id
+	if _paint:
+		_paint.albedo_color = PAINTS[id]
 
 ## Recomputes stats and bolts visible parts on for whatever has been bought.
 func apply_levels() -> void:

@@ -16,6 +16,7 @@ var score: Node
 var cam: Camera3D
 var hud: CanvasLayer
 var is_open := false
+var borrowed := false     # sitting in the other player's car
 var _armed := true
 var _angle := 0.0
 var _shop: CanvasLayer
@@ -80,6 +81,8 @@ func close() -> void:
 	closed.emit()
 
 func buy(k: String) -> bool:
+	if borrowed:
+		return false
 	var price: int = Up.cost(car.levels[k])
 	if price < 0 or (score.coins < price and not score.infinite):
 		return false

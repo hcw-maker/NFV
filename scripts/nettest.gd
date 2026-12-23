@@ -59,7 +59,76 @@ func _run() -> void:
 	var want := Vector3(-20, 0.56, 320 if host else 300)
 	check("sees the other car in place", net.rival_car.global_position.distance_to(want) < 0.5, str(net.rival_car.global_position))
 	await shot("31_together")
+	# a parked car gets rammed, and both sides feel it
+	if host:
+		main.car.teleport(Transform3D(Basis(), Vector3(-20, 0.7, 300)))
+		var top := [0.0, 0.0]
+		var hit := await until(func() -> bool:
+			top[0] = maxf(top[0], main.car.linear_velocity.length())
+			top[1] = maxf(top[1], main.car.global_position.y)
+			return top[0] > 15.0 and top[1] > 1.5, 8.0)
+		check("rammed car gets launched", hit, "%.0f m/s, %.1f m up" % top)
+	else:
+		await rest(0.8)
+		main.car.teleport(Transform3D(Basis(), Vector3(-20, 0.7, 330)), Vector3(0, 0, -28))
+		var after := await until(func() -> bool: return main.car.linear_velocity.z > -8.0, 4.0)
+		check("ramming car is stopped by the hit", after, str(main.car.linear_velocity))
+	await rest(2.5)
+	# on foot in the road
+	if host:
+		main.car.teleport(Transform3D(Basis(), Vector3(-20, 0.7, 300)))
+		await rest(0.6)
+		main.get_out()
+		main.car.teleport(Transform3D(Basis(), Vector3(-100, 0.7, 390)))
+		main.walker.global_position = Vector3(-20, 0.1, 300)
+		check("run over by a friend", await until(func() -> bool: return main.walker.down, 8.0))
+		var from: Vector3 = main.walker.global_position
+		await shot("35_flattened")
+		await rest(0.7)
+		await shot("35_flattened")
+		check("goes flying", main.walker.global_position.distance_to(from) > 5.0, "%.0f m" % main.walker.global_position.distance_to(from))
+		check("gets back up", await until(func() -> bool: return not main.walker.down, 9.0))
+		await rest(0.4)
+		check("can walk after", main.walker.is_on_floor() or main.walker.global_position.y < 0.5, str(main.walker.global_position))
+		main.get_in()
+	else:
+		await until(func() -> bool: return net.rival_mode() == net.ON_FOOT)
+		await rest(0.5)
+		main.score.history.clear()
+		main.car.teleport(Transform3D(Basis(), Vector3(-20, 0.7, 325)), Vector3(0, 0, -25))
+		check("sees the friend ragdoll", await until(func() -> bool: return net.rival_doll != null, 5.0))
+		check("scores a friend bonk", "FRIEND BONK" in main.score.history, str(main.score.history))
+		await until(func() -> bool: return net.rival_mode() == net.IN_CAR, 15.0)
+	# car theft: both get out, the guest takes the host's car, then the host drives the guest's
+	await rest(1.0)
+	main.car.levels.engine = 3 if host else 0
+	main.car.apply_levels()
+	net.share_levels()
+	main.car.teleport(Transform3D(Basis(), Vector3(-20 if host else -14, 0.7, 380)))
+	await rest(0.8)
+	var parked: Vector3 = main.car.global_position
+	main.get_out()
+	await until(func() -> bool: return net.can_steal())
+	await rest(0.4)
+	check("sees the parked car", net.rival_car.global_position.distance_to(Vector3(-14 if host else -20, 0.56, 380)) < 0.6 and net.rival_car.paint_id != main.car.paint_id, str(net.rival_car.global_position))
+	if not host:
+		await rest(1.2)   # let the host look at the parked car first
+		net.steal()
+	await until(func() -> bool: return main.borrowed)
+	await rest(0.6)
+	check("cars changed hands", main.borrowed and main.car.levels.engine == (0 if host else 3) and main.car.global_position.distance_to(parked) > 4.0, str(main.car.global_position))
+	check("thief drives, victim walks", (main.walker != null) == host)
+	main.save_game()
+	var saved: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(main.save_path))
+	check("theft never touches the save", int(saved.levels.engine) == (3 if host else 0), str(saved.levels))
+	check("no upgrading a stolen car", not main.garage.buy("engine"))
+	if host:
+		await shot("42_stolen")
+		main.get_in()
+	await until(func() -> bool: return net.rival_mode() == net.IN_CAR)
+	await rest(0.6)
 	# malformed packets must be ignored
+	set_physics_process(false)
 	var before: PackedFloat32Array = net.state
 	net._state(PackedFloat32Array([1, 2]))
 	var junk := PackedFloat32Array()
@@ -68,9 +137,15 @@ func _run() -> void:
 	net._state(junk)
 	check("ignores junk packets", net.state == before)
 	await rest(0.5)
+	if not host:
+		net.free_play(true)
+	check("free play starts for both", await until(func() -> bool: return main.car.free_play))
+	check("sees the rival maxed out", await until(func() -> bool: return net.rival_car.levels.engine == 5))
+	await rest(0.5)
 	if host:
 		net.challenge(net.STUNT, 3.0)
 	check("stunt duel starts on both", await until(func() -> bool: return net.duel == net.STUNT))
+	check("duels use your own car", not main.car.free_play and main.car.levels.engine == (3 if host else 0) and not main.borrowed and main.car.paint_id == net.my_paint())
 	await until(func() -> bool: return net.countdown <= 0.0)
 	await rest(0.3)
 	if not host:

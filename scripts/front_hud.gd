@@ -23,7 +23,7 @@ func _ready() -> void:
 	_marks.draw.connect(_draw_marks)
 	add_child(_marks)
 	_orders = _label(26, Control.PRESET_TOP_LEFT, 40, 30, HORIZONTAL_ALIGNMENT_LEFT)
-	_status = _label(24, Control.PRESET_BOTTOM_LEFT, 40, -235, HORIZONTAL_ALIGNMENT_LEFT)
+	_status = _label(24, Control.PRESET_BOTTOM_LEFT, 40, -268, HORIZONTAL_ALIGNMENT_LEFT)
 	_note = _label(32, Control.PRESET_CENTER_TOP, -500, 170, HORIZONTAL_ALIGNMENT_CENTER, 1000)
 	_card = ColorRect.new()
 	_card.color = Color(0.02, 0.018, 0.015)
@@ -99,6 +99,7 @@ func _process(dt: float) -> void:
 		bad.append("YOU ARE BLEEDING")
 	_status.text = "AIRSPEED %3d mph%s\nALTITUDE %4d ft\nTHROTTLE %3d%%   FUEL %3d%%\nAIRFRAME %3d%%\nGUNS %s\n%s" % [
 		int(p.speed * 2.24), "  STALL" if p.stalled and not p.landed else "", int(front.altitude() * 3.28), int(p.throttle * 100), int(ceil(p.fuel * 100)), int(p.hp), guns, "   ".join(bad)]
+	_status.text += "\nT aimbot %s   G autopilot %s" % ["ON" if front.aimbot else "off", "ON" if front.autopilot else "off"]
 	_marks.queue_redraw()
 
 func _draw_marks() -> void:
@@ -113,6 +114,14 @@ func _draw_marks() -> void:
 		var a := cam.unproject_position(aim)
 		_marks.draw_arc(a, 26, 0, TAU, 40, ink, 1.6, true)
 		_marks.draw_arc(a, 3, 0, TAU, 12, ink, 1.6, true)
+	if front.aimbot:
+		var t: Node3D = front.aim_target()
+		if t and not cam.is_position_behind(t.global_position):
+			var s := cam.unproject_position(t.global_position)
+			var red := Color(1.0, 0.2, 0.12, 0.95)
+			_marks.draw_arc(s, 24, 0, TAU, 32, red, 2.5, true)
+			for d: Vector2 in [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]:
+				_marks.draw_line(s + d * 17, s + d * 34, red, 2.5)
 	for t: Node3D in front.targets():
 		_mark(cam, view, t.global_position, "%dm" % int(p.global_position.distance_to(t.global_position)), Color(0.95, 0.45, 0.3, 0.85))
 	if front.going_home or p.hp < 45.0 or p.wounds > 0 or p.leak > 0.0 or p.ammo <= 0:

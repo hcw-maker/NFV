@@ -9,15 +9,18 @@ signal duel_over(won: bool, mine: int, theirs: int)
 const Car = preload("res://scripts/car.gd")
 const Npc = preload("res://scripts/npc.gd")
 const Up = preload("res://scripts/upgrades.gd")
+const Ragdoll = preload("res://scripts/ragdoll.gd")
+const Biplane = preload("res://scripts/biplane.gd")
+const RIVAL_LOOK := {"skin": Color("8a5a3b"), "shirt": Color("25e2ff"), "pants": Color("f7f3ea"), "hair": Color("e8c56a")}
 const Firewall = preload("res://scripts/firewall.gd")
 const Menu = preload("res://scripts/net_menu.gd")
-const VERSION := 1
+const VERSION := 2
 const PORT := 24817
 const FIND_PORT := 24818
 const RATE := 1.0 / 30.0
-const STATE_SIZE := 14
+const STATE_SIZE := 18
 enum { IN_CAR, ON_FOOT, IN_PLANE }
-enum { NONE, STUNT, DOGFIGHT }
+enum { NONE, STUNT, DOGFIGHT, FREE_ON, FREE_OFF }
 
 var main: Node3D
 var port := PORT
@@ -44,10 +47,13 @@ var state := PackedFloat32Array()
 var state_age := 0.0
 var rival_car: RigidBody3D
 var rival_body: Node3D
+var rival_doll: Node3D
 var _parts := {}
 var _tag: Label3D
 var _send_t := 0.0
 var _bump_t := 0.0
+var _steal_t := 0.0
+var _greet_t := 0.0       # waiting for the other side to introduce itself
 var _beacon: PacketPeerUDP
 var _beacon_t := 0.0
 var _ear: PacketPeerUDP
@@ -125,6 +131,7 @@ func _drop(why: String) -> void:
 	var was := connected
 	connected = false
 	hosting = false
+	_greet_t = 0.0
 	_beacon = null
 	status = why
 	if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
@@ -133,17 +140,22 @@ func _drop(why: String) -> void:
 		_end_duel(false)
 	_clear_rival()
 	if was:
+		main.return_own_car()
 		if why != "" and main.front == null:
 			main.hud._flash(why.to_upper(), Color("ff7ac4"))
 		left.emit()
 
 func _on_peer(_id: int) -> void:
 	_beacon = null
+	_greet_t = 5.0
 	_hello.rpc(VERSION, my_name, _levels())
 
 func _wrong_version() -> void:
 	close()
-	status = "You two have different versions of the game"
+	status = "You two have different versions. Both need the latest from GitHub"
+
+func my_paint() -> int:
+	return 1 if connected and not hosting else 0
 
 func _levels() -> PackedInt32Array:
 	var out := PackedInt32Array()
@@ -161,6 +173,7 @@ func _hello(version: int, who: String, levels: PackedInt32Array) -> void:
 		_wrong_version.call_deferred()
 		return
 	rival_name = clean(who)
+	_greet_t = 0.0
 	if not connected:
 		connected = true
 		_make_rival()
@@ -211,8 +224,13 @@ func _physics_process(dt: float) -> void:
 	_discovery(dt)
 	_duel_tick(dt)
 	if not connected:
+		if _greet_t > 0.0:
+			_greet_t -= dt
+			if _greet_t <= 0.0:
+				_wrong_version()
 		return
 	state_age += dt
+	_steal_t -= dt
 	_send_t -= dt
 	if _send_t <= 0.0:
 		_send_t += RATE
@@ -234,14 +252,18 @@ func _pack() -> PackedFloat32Array:
 	elif main.walker:
 		mode = ON_FOOT
 		n = main.walker
-		v = n.velocity
+		v = n.torso_velocity()
+		flags = 1 if n.down else 0
 	else:
 		v = n.linear_velocity
 		extra = n.steer
 		flags = (1 if n.boosting else 0) | (2 if n.slip > 0.25 else 0)
+	if main.front and main.front.aimbot:
+		flags |= 32
+	var c: Transform3D = main.car.transform    # parked or not, where my car is
 	var q := n.global_basis.get_rotation_quaternion()
 	var p := n.global_position
-	return PackedFloat32Array([mode, p.x, p.y, p.z, q.x, q.y, q.z, q.w, v.x, v.y, v.z, extra, flags, _points()])
+	return PackedFloat32Array([mode, p.x, p.y, p.z, q.x, q.y, q.z, q.w, v.x, v.y, v.z, extra, flags, _points(), c.origin.x, c.origin.y, c.origin.z, c.basis.get_euler().y])
 
 func _points() -> int:
 	if duel == STUNT and countdown <= 0.0:
@@ -282,6 +304,8 @@ func _make_rival() -> void:
 	rival_car = Car.new()
 	rival_car.puppet = true
 	rival_car.position = Vector3(0, -50, 0)
+	rival_car.paint_id = 1 if hosting else 0
+	main.car.set_paint(my_paint())
 	main.game.add_child(rival_car)
 	_tag = Label3D.new()
 	_tag.font_size = 90
@@ -294,10 +318,11 @@ func _make_rival() -> void:
 	rival_body = Node3D.new()
 	rival_body.visible = false
 	main.game.add_child(rival_body)
-	_parts = Npc.build_parts(rival_body, {"skin": Color("8a5a3b"), "shirt": Color("25e2ff"), "pants": Color("f7f3ea"), "hair": Color("e8c56a")})
+	_parts = Npc.build_parts(rival_body, RIVAL_LOOK)
 
 func _clear_rival() -> void:
 	state = PackedFloat32Array()
+	clear_ragdoll()
 	for n: Node3D in [rival_car, rival_body]:
 		if is_instance_valid(n):
 			n.queue_free()
@@ -309,34 +334,172 @@ func _show_rival(dt: float) -> void:
 		return
 	var mode := rival_mode()
 	var xf := rival_xform()
-	rival_body.visible = mode == ON_FOOT
+	if mode != ON_FOOT:
+		clear_ragdoll()
+		rival_body.visible = false
 	if mode == IN_CAR:
 		rival_car.visible = true
 		rival_car.puppet_step(xf, rival_velocity(), state[11], rival_flags(), dt)
-		_bump(dt)
+		if main.walker:
+			_run_over()
+		else:
+			_bump(dt)
 	elif mode == ON_FOOT:
+		_rival_down(rival_flags() & 1 != 0, xf)
 		rival_body.global_transform = rival_body.global_transform.interpolate_with(xf, minf(1.0, dt * 14.0))
 		var s := sin(Time.get_ticks_msec() * 0.011) * clampf(rival_velocity().length() / 5.0, 0.0, 1.0)
 		_parts.leg_l.rotation.x = s
 		_parts.leg_r.rotation.x = -s
 		_parts.arm_l.rotation.x = -s
 		_parts.arm_r.rotation.x = s
-	else:
-		rival_car.visible = false
+	if mode != IN_CAR:
+		# their car stays where they left it
+		rival_car.visible = true
+		rival_car.puppet_step(Transform3D(Basis(Vector3.UP, state[17]), Vector3(state[14], state[15], state[16])), Vector3.ZERO, 0.0, 0, dt)
 
-## Cars shove each other. Both machines work out their own half of the bump.
+# --- stealing ----------------------------------------------------------------
+
+func can_steal() -> bool:
+	return connected and duel == NONE and rival_mode() == ON_FOOT and _steal_t <= 0.0 and rival_car.global_position.y > -5.0
+
+func steal() -> void:
+	_ask_steal.rpc_id(1)
+
+## The host decides, so two thieves pressing E at once cannot swap twice.
+@rpc("any_peer", "call_local", "reliable")
+func _ask_steal() -> void:
+	if not hosting or not can_steal() or main.walker == null:
+		return
+	_stolen.rpc(multiplayer.get_remote_sender_id())
+
+@rpc("authority", "call_local", "reliable")
+func _stolen(thief: int) -> void:
+	if not connected or main.front or duel != NONE:
+		return
+	_steal_t = 1.0
+	var mine := thief == multiplayer.get_unique_id()
+	if not mine and main.walker == null:
+		main.get_out()       # was just climbing back in: too late
+	main.swap_cars(rival_car)
+	state = PackedFloat32Array()   # old reports describe the old cars
+	if mine:
+		if main.walker:
+			main.get_in()
+		main.score.add("GRAND THEFT", 500, true)
+	else:
+		main.hud._flash("%s STOLE YOUR CAR! TAKE THEIRS" % rival_name, Color("ff4055"))
+	share_levels()
+
+const HALF_W := 0.98
+const HALF_L := 2.2
+
+## Overlap of two car footprints: returns the push direction for `a` (y = 0) scaled by
+## depth, or zero when they are apart.
+static func overlap(a: Transform3D, b: Transform3D) -> Vector3:
+	var gap := a.origin - b.origin
+	if absf(gap.y) > 1.35:
+		return Vector3.ZERO
+	gap.y = 0.0
+	var best := INF
+	var out := Vector3.ZERO
+	for axis: Vector3 in [a.basis.x, a.basis.z, b.basis.x, b.basis.z]:
+		axis.y = 0.0
+		if axis.length() < 0.3:
+			continue
+		axis = axis.normalized()
+		var reach := 0.0
+		for t: Transform3D in [a, b]:
+			reach += absf(t.basis.x.dot(axis)) * HALF_W + absf(t.basis.z.dot(axis)) * HALF_L
+		var d := gap.dot(axis)
+		var depth := reach - absf(d)
+		if depth <= 0.0:
+			return Vector3.ZERO
+		if depth < best:
+			best = depth
+			out = axis * (signf(d) if d != 0.0 else 1.0) * depth
+	return out
+
+## Car-to-car crashes. Whoever notices first throws their own car and tells the other,
+## because by the next update the bounce has already hidden the evidence.
 func _bump(dt: float) -> void:
 	_bump_t -= dt
 	var car: RigidBody3D = main.car
-	var gap: Vector3 = car.global_position - rival_car.global_position
-	if _bump_t > 0.0 or car.docked or gap.length() > 3.4 or gap.length() < 0.01:
+	if car.docked:
 		return
-	var n := gap.normalized()
+	var push := overlap(car.global_transform, rival_car.global_transform)
+	if push == Vector3.ZERO:
+		return
+	var n := push.normalized()
 	var closing := (rival_velocity() - car.linear_velocity).dot(n)
-	if closing > 1.5:
-		_bump_t = 0.2
-		car.shove(n * closing * 0.75 + Vector3.UP * minf(closing * 0.08, 2.5))
-		main.cam.kick(clampf(closing / 25.0, 0.1, 0.8))
+	if closing > 2.0 and _bump_t <= 0.0:
+		_slam.rpc(-n, closing)
+		_take_hit(n, closing)
+	elif car.linear_velocity.dot(n) < 2.0:
+		# resting against each other: ease apart instead of sinking in
+		car.shove(n * minf(push.length() * 40.0, 12.0) * dt * 6.0)
+
+@rpc("any_peer", "call_remote", "reliable")
+func _slam(n: Vector3, closing: float) -> void:
+	if not n.is_finite() or not is_finite(closing) or absf(n.length() - 1.0) > 0.1 or closing <= 0.0:
+		return
+	if not connected or _bump_t > 0.0 or main.front or main.walker or main.car.docked or rival_mode() != IN_CAR:
+		return
+	if main.car.global_position.distance_to(rival_car.global_position) < 15.0:
+		_take_hit(n, minf(closing, 120.0))
+
+## Throws my car along `n`. The rival's ram plate makes their hits heavier.
+func _take_hit(n: Vector3, closing: float) -> void:
+	var car: RigidBody3D = main.car
+	_bump_t = 0.4
+	var heavy: float = 0.75 + 0.25 * rival_car.stats.ram
+	var kick := minf((closing * 1.25 + 3.0) * heavy, 60.0)
+	# hits away from the middle spin the car, hard ones flip it off its wheels
+	var arm: Vector3 = (rival_car.global_position - car.global_position).limit_length(2.0)
+	var spin := arm.cross(n * kick) * 0.09 + n.cross(Vector3.UP) * -minf(closing * 0.035, 1.6)
+	car.shove(n * kick + Vector3.UP * clampf(closing * 0.24, 0.0, 9.0), spin.limit_length(6.0))
+	main.cam.kick(clampf(closing / 20.0, 0.25, 1.0))
+	_sparks((car.global_position + rival_car.global_position) * 0.5 + Vector3.UP * 0.4, closing)
+
+func _sparks(at: Vector3, power: float) -> void:
+	var p := Biplane.puff(main.game, at, Color(1.0, 0.7, 0.25, 1.0), 40, 0.6, 0.35, 0.05, true)
+	p.one_shot = true
+	p.explosiveness = 1.0
+	var pm: ParticleProcessMaterial = p.process_material
+	pm.spread = 85.0
+	pm.initial_velocity_min = 4.0
+	pm.initial_velocity_max = 6.0 + power * 0.5
+	pm.gravity = Vector3(0, -14, 0)
+	p.emitting = true
+	p.finished.connect(p.queue_free)
+
+## Am I on foot in front of their car?
+func _run_over() -> void:
+	var w: CharacterBody3D = main.walker
+	if w == null or w.down:
+		return
+	var v := rival_velocity()
+	var p := rival_car.global_transform.affine_inverse() * (w.global_position + Vector3.UP * 0.7)
+	if v.length() > 4.5 and absf(p.x) < 1.35 and absf(p.z) < 2.6 and absf(p.y) < 1.8:
+		w.knock(v)
+		main.hud._flash("FLATTENED BY %s" % rival_name, Color("ff4055"))
+
+## Shows the rival going down on this screen too, and pays whoever did it.
+func _rival_down(is_down: bool, xf: Transform3D) -> void:
+	if is_down and rival_doll == null:
+		rival_doll = Ragdoll.new()
+		main.game.add_child(rival_doll)
+		rival_doll.setup(xf.orthonormalized(), _parts, RIVAL_LOOK, rival_velocity())
+		if main.walker == null and main.car.global_position.distance_to(xf.origin) < 12.0:
+			main.score.add("FRIEND BONK", 750, true)
+			main.cam.kick(0.5)
+	elif not is_down:
+		clear_ragdoll()
+	rival_body.visible = not is_down
+
+func clear_ragdoll() -> void:
+	if is_instance_valid(rival_doll):
+		rival_doll.queue_free()
+	rival_doll = null
 
 # --- duels -------------------------------------------------------------------
 
@@ -344,8 +507,22 @@ func challenge(kind: int, length := 180.0, wins := 5) -> void:
 	if connected and duel == NONE:
 		_begin.rpc(kind, length, wins)
 
+## Switches both players together when connected. Travels as a kind of _begin, because
+## adding a new RPC would stop older copies of the game from connecting.
+func free_play(on: bool) -> void:
+	if duel != NONE:
+		return
+	if connected:
+		_begin.rpc(FREE_ON if on else FREE_OFF, 0.0, 1)
+	else:
+		main.set_free_play(on)
+
 @rpc("any_peer", "call_local", "reliable")
 func _begin(kind: int, length: float, wins: int) -> void:
+	if kind in [FREE_ON, FREE_OFF]:
+		if duel == NONE and connected:
+			main.set_free_play(kind == FREE_ON)
+		return
 	if duel != NONE or not connected or not kind in [STUNT, DOGFIGHT]:
 		return
 	if menu:
@@ -354,6 +531,8 @@ func _begin(kind: int, length: float, wins: int) -> void:
 		main.leave_front(main.front.coins)
 	if main.garage.is_open:
 		main.garage.close()
+	main.return_own_car()
+	main.set_free_play(false)  # duels are fought with your own car
 	my_points = 0
 	rival_points = 0
 	_final_mine = -1
@@ -380,6 +559,8 @@ func _duel_tick(dt: float) -> void:
 		return
 	if duel == DOGFIGHT:
 		_board.text = "%s  %d  -  %d  %s\nfirst to %d" % [my_name, my_points, rival_points, rival_name, need]
+		if rival_flags() & 32:
+			_board.text += "\n%s HAS AIMBOT ON" % rival_name
 		return
 	if countdown > 0.0:
 		countdown -= dt

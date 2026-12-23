@@ -45,6 +45,9 @@ func on_bonk(_pos: Vector3, speed: float) -> void:
 		add(STREAKS[streak], streak * 150, true)
 
 func bust(_force := 0.0) -> void:
+	if car.free_play:
+		_reset_air()
+		return
 	if combo > 0:
 		var lost := int(combo * mult * WRECK_LOSS)
 		var kept := combo * mult - lost
